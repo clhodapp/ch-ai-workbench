@@ -7,7 +7,7 @@ from pathlib import Path
 
 BASE = {
     "shell": "/nix/store/bash/bin/bash",
-    "socketShell": "/nix/store/agent-sandbox-socket-shell",
+    "socketRestriction": "/nix/store/agent-sandbox-socket-restriction",
 }
 
 WORK = {

@@ -262,7 +262,7 @@ let
   '';
 
   # The env variable that carries a composed unix-socket allowlist to the
-  # socket shell; the CLI's composer writes it (SOCKETS_ENV_VAR there).
+  # socket-restriction step; the CLI's composer writes it (SOCKETS_ENV_VAR there).
   socketsEnvVar = "AGENT_SANDBOX_UNIX_SOCKETS";
 
   # The SHELL of every enrollment whose chosen modules declare unix
@@ -310,17 +310,17 @@ let
   # puts before it, and must not eval anything. Any other script runs
   # whole under Landlock, so an unrecognized srt keeps the narrowing and
   # loses only the proxy.
-  socketShell = "${socketShellPackage}/bin/bash";
-  socketShellPackage = pkgs.writeTextFile {
-    name = "agent-sandbox-socket-shell";
+  socketRestriction = "${socketRestrictionPackage}/bin/bash";
+  socketRestrictionPackage = pkgs.writeTextFile {
+    name = "agent-sandbox-socket-restriction";
     destination = "/bin/bash";
     executable = true;
     text = ''
       #!${pkgs.runtimeShell}
     ''
-    + socketShellBody;
+    + socketRestrictionBody;
   };
-  socketShellBody = ''
+  socketRestrictionBody = ''
     if [ -n "''${SANDBOX_RUNTIME:-}" ]; then
       if [ -z "''${${socketsEnvVar}:-}" ]; then
         echo "agent-sandbox: ${socketsEnvVar} is empty, so the unix-socket allowlist cannot be enforced; refusing to run" >&2
@@ -399,7 +399,7 @@ let
   # makes the wrapper refuse to build the sandbox.
   #
   # The wrapper also carries the user's identity into the sandbox. A
-  # homed or userdb account is not in /etc/passwd, and the socket shell
+  # homed or userdb account is not in /etc/passwd, and the socket-restriction step
   # refuses connections to systemd's userdb sockets, so getpwuid fails
   # inside the sandbox and OpenSSH, for one, exits. When the uid or gid
   # is missing from /etc/passwd or /etc/group, the wrapper resolves it
@@ -498,7 +498,7 @@ let
   basePart = pkgs.writeText "agent-sandbox-part-base.json" (
     builtins.toJSON {
       shell = runtimeShell;
-      socketShell = "${socketShell}";
+      socketRestriction = "${socketRestriction}";
       # For agents that run whole inside the sandbox: the setsid that
       # gives the agent its pseudo-terminal as controlling terminal,
       # and the bwrap sandbox-runtime builds sandboxes with, which
@@ -1147,7 +1147,7 @@ in
         defaultText = lib.literalExpression "pkgs.bashNonInteractive";
         description = ''
           Pinned as env.SHELL in every enrollment without a unix-socket
-          allowlist (the socket shell execs it in the others): the Bash
+          allowlist (the socket-restriction step execs it in the others): the Bash
           tool follows $SHELL, and non-interactive bash keeps the
           session-start rc snapshot free of login-shell config.
         '';
