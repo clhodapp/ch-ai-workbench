@@ -99,6 +99,23 @@ let
     fi
     exec ${lib.getExe pkgs.gh} auth token --hostname github.com
   '';
+  # The global git config of a module with githubKeyring, which the
+  # module names in GIT_CONFIG_GLOBAL. It includes the user's global git
+  # config and makes gh the credential helper for github.com, so git over
+  # HTTPS authenticates with the token the broker gives gh. The file is
+  # in the module's farm, so the sandbox can read it.
+  githubGitConfig = pkgs.writeTextDir "share/agent-sandbox/github-gitconfig" ''
+    [include]
+    	path = ${config.home.homeDirectory}/.gitconfig
+    	path = ${config.xdg.configHome}/git/config
+    [credential "https://github.com"]
+    	helper =
+    	helper = !gh auth git-credential
+    [credential "https://gist.github.com"]
+    	helper =
+    	helper = !gh auth git-credential
+  '';
+  githubGitConfigFile = "${githubGitConfig}/share/agent-sandbox/github-gitconfig";
   githubCli = pkgs.writeShellScriptBin "gh" ''
     # This executable is the enrolled module's gh. Resumed Codex commands
     # can lose shell markers; credential routing must not silently fall
@@ -238,6 +255,19 @@ let
   # The script's file name is `bash`: Claude Code runs Bash commands in
   # $SHELL only when its file name is bash or zsh, and otherwise in a
   # bash or zsh it finds itself, which would skip the narrowing.
+  #
+  # srt runs each command as `SHELL -c "SHELL -c 'SCRIPT'"`. SCRIPT
+  # starts socat relays from the sandbox's loopback proxy ports to the
+  # proxy's unix socket, waits for them to listen, and then evals the
+  # command. The relays connect to that socket for every request, and
+  # its path is not in the allowlist, so Landlock applies to the command
+  # only, after the relays have started. The outer layer is recognized
+  # when its script is exactly `$0 -c '...'` with srt's '"'"' quoting,
+  # and runs the inner script directly. The inner layer is split at the
+  # `unset` line that ends srt's relay preamble. The preamble must start
+  # with the relay and must not eval anything. Any other script runs
+  # whole under Landlock, so an unrecognized srt keeps the narrowing and
+  # loses only the proxy.
   socketShell = "${socketShellPackage}/bin/bash";
   socketShellPackage = pkgs.writeTextFile {
     name = "agent-sandbox-socket-shell";
@@ -260,9 +290,30 @@ let
           allow+=(--allow "$socket")
         fi
       done <<<"''$${socketsEnvVar}"
-      exec ${landlockShim}/bin/landlock-shim "''${allow[@]}" \
-        --socket-fallback ${cfg.runtime.landlock.socketFallback} \
-        -- ${runtimeShell} "$@"
+      narrow=(${landlockShim}/bin/landlock-shim "''${allow[@]}"
+        --socket-fallback ${cfg.runtime.landlock.socketFallback} --)
+      if [ "$#" -eq 2 ] && [ "$1" = -c ]; then
+        script=$2
+        prefix="$0 -c '"
+        escape="'\"'\"'"
+        if [[ $script == "$prefix"*"'" ]]; then
+          inner=''${script#"$prefix"}
+          inner=''${inner%"'"}
+          if [[ ''${inner//"$escape"/} != *"'"* ]]; then
+            exec "$0" -c "''${inner//"$escape"/"'"}"
+          fi
+        fi
+        marker=$'\nunset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks\n'
+        if [[ $script == "{ socat TCP"* && $script == *"$marker"* ]]; then
+          relays=''${script%%"$marker"*}$marker
+          command=''${script#*"$marker"}
+          if [[ $relays != *eval* ]]; then
+            exec ${runtimeShell} -c "$relays"'"$@"' agent-sandbox-relays \
+              "''${narrow[@]}" ${runtimeShell} -c "$command"
+          fi
+        fi
+      fi
+      exec "''${narrow[@]}" ${runtimeShell} "$@"
     fi
     exec ${runtimeShell} "$@"
   '';
@@ -280,8 +331,8 @@ let
   # sandbox through this wrapper. It inserts `--dev-bind-try NODE NODE`
   # for every node of the composed device list right after the first
   # `--dev /dev`, then execs the next bwrap on PATH. A call without
-  # `--dev /dev` (Claude Code's version and feature probes) and a call
-  # with an empty list reach that bwrap unchanged.
+  # `--dev /dev` (Claude Code's version and feature probes) reaches that
+  # bwrap unchanged.
   #
   # The list arrives one pattern per line in the settings env, like the
   # socket allowlist. The settings files are write-guarded, so a
@@ -296,6 +347,16 @@ let
   # that does not resolve to a character or block device under /dev is
   # skipped with a warning. A pattern outside /dev
   # makes the wrapper refuse to build the sandbox.
+  #
+  # The wrapper also carries the user's identity into the sandbox. A
+  # homed or userdb account is not in /etc/passwd, and the socket shell
+  # refuses connections to systemd's userdb sockets, so getpwuid fails
+  # inside the sandbox and OpenSSH, for one, exits. When the uid or gid
+  # is missing from /etc/passwd or /etc/group, the wrapper resolves it
+  # with getent outside the sandbox, writes the file with the record
+  # appended under $XDG_RUNTIME_DIR/agent-sandbox/identity, and binds it
+  # read-only over the original after `--dev /dev`, which comes after
+  # the binds of / that Claude Code makes.
   devicesBwrap = pkgs.writeShellScriptBin "bwrap" ''
     # Resumed chats may have the stable store PATH rather than a launch's
     # runtime-bin prefix. Keep the native post-seccomp boundary reachable
@@ -320,11 +381,35 @@ let
       echo "agent-sandbox: no bwrap on PATH after the device wrapper" >&2
       exit 127
     fi
-    if [ -z "''${${devicesEnvVar}:-}" ]; then
+    builds=false
+    for argument in "$@"; do
+      if [ "$argument" = /dev ]; then
+        builds=true
+        break
+      fi
+    done
+    if ! $builds; then
       exec "$real" "$@"
     fi
 
     binds=()
+    identity() {
+      local database=$1 id=$2 source=/etc/$1 dir target record tmp
+      if ${pkgs.gnugrep}/bin/grep -q "^[^:]*:[^:]*:$id:" "$source"; then
+        return
+      fi
+      record=$(${pkgs.getent}/bin/getent "$database" "$id") || return
+      dir=''${XDG_RUNTIME_DIR:-/run/user/$(${pkgs.coreutils}/bin/id -u)}/agent-sandbox/identity
+      ${pkgs.coreutils}/bin/mkdir -p "$dir" || return
+      target=$dir/$database
+      tmp=$(${pkgs.coreutils}/bin/mktemp "$target.XXXXXX") || return
+      { ${pkgs.coreutils}/bin/cat "$source"; printf '%s\n' "$record"; } >"$tmp" \
+        && ${pkgs.coreutils}/bin/mv -f "$tmp" "$target" || { ${pkgs.coreutils}/bin/rm -f "$tmp"; return; }
+      binds+=(--ro-bind "$target" "$source")
+    }
+    identity passwd "$(${pkgs.coreutils}/bin/id -u)"
+    identity group "$(${pkgs.coreutils}/bin/id -g)"
+
     shopt -s nullglob
     # The patterns arrive on fd 3, so the loop body keeps the stdin bwrap
     # was given.
@@ -454,7 +539,10 @@ let
         paths =
           module.toolset
           ++ lib.optional module.udevMonitor udevMonitorBridge
-          ++ lib.optional module.githubKeyring (lib.hiPrio githubCli)
+          ++ lib.optionals module.githubKeyring [
+            (lib.hiPrio githubCli)
+            githubGitConfig
+          ]
           ++ stubs;
       };
       hasFarm = module.toolset != [ ] || module.udevMonitor || stubs != [ ];
@@ -515,6 +603,9 @@ let
           // lib.optionalAttrs module.udevMonitor {
             LD_PRELOAD = "${udevMonitorBridge}/lib/libudev-monitor-bridge.so";
             AGENT_SANDBOX_UDEV_SOCKET = udevMonitorSocket;
+          }
+          // lib.optionalAttrs module.githubKeyring {
+            GIT_CONFIG_GLOBAL = githubGitConfigFile;
           };
         settings = module.extraSettings;
       };
@@ -937,8 +1028,12 @@ let
           trusted-executable broker. The broker reads the host keyring;
           gh itself runs inside the sandbox with GH_TOKEN set only for
           that process. Explicit GH_TOKEN/GITHUB_TOKEN values take priority.
-          No token is written to enrollment files or native policy JSON,
-          and the module does not grant the session D-Bus socket.
+          The module also sets GIT_CONFIG_GLOBAL to a git config that
+          includes the user's global git config and names gh as the
+          credential helper for github.com, so git over HTTPS uses the
+          same token. No token is written to enrollment files or native
+          policy JSON, and the module does not grant the session D-Bus
+          socket.
         '';
       };
       allowedDomains = lib.mkOption {
@@ -1129,15 +1224,16 @@ in
           pkgs.cacert
           pkgs.diffutils
           pkgs.findutils
+          pkgs.gawk
           pkgs.gnugrep
           pkgs.gnused
           pkgs.jq
           pkgs.ripgrep
         ];
-        defaultText = lib.literalExpression "[ pkgs.bashNonInteractive pkgs.coreutils pkgs.cacert pkgs.diffutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.jq pkgs.ripgrep ]";
+        defaultText = lib.literalExpression "[ pkgs.bashNonInteractive pkgs.coreutils pkgs.cacert pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.jq pkgs.ripgrep ]";
         description = ''
           The floor of every enrollment: shell, the GNU basics
-          (coreutils, diff/cmp, find/xargs, grep, sed), TLS
+          (coreutils, diff/cmp, find/xargs, awk, grep, sed), TLS
           certificates, and the JSON and search tools agent sessions
           reach for whatever modules a checkout chooses. On NixOS even
           /bin/sh and /etc/ssl resolve into the store, so a farm without
