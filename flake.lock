@@ -343,7 +343,6 @@
         "caisson": "caisson_4",
         "emacs-overlay": "emacs-overlay",
         "flake-parts": "flake-parts_7",
-        "ghostel": "ghostel",
         "merman-nix": "merman-nix",
         "nemacs": "nemacs",
         "nixpkgs": "nixpkgs_5",
@@ -351,11 +350,11 @@
         "pr-review": "pr-review"
       },
       "locked": {
-        "lastModified": 1796072699,
-        "narHash": "sha256-zDIM8LjSE1LY2QC+5vYjGYwOFVRost/iOgbO7yyIDmo=",
+        "lastModified": 1796106282,
+        "narHash": "sha256-Kw9l4nSbV4H/RWc45dzY3lReUuSj2UiNkvwHOBsMjNw=",
         "owner": "clhodapp",
         "repo": "ch-emacs-config",
-        "rev": "3e7c9fe7efccc3f2c77303c22a51eded682cd37c",
+        "rev": "4bd6ef125d2fba09ec0ab409a46b2d993b3d5346",
         "type": "github"
       },
       "original": {
@@ -825,23 +824,6 @@
       "original": {
         "owner": "hercules-ci",
         "repo": "flake-parts",
-        "type": "github"
-      }
-    },
-    "ghostel": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1792405838,
-        "narHash": "sha256-1eIMfkPrczsirteuN3uM4axj8ZW3pt0TpPG+Lpos2uU=",
-        "owner": "dakra",
-        "repo": "ghostel",
-        "rev": "b77eae6f58ed1fc9b36694807e84a4bb6dfbf9fd",
-        "type": "github"
-      },
-      "original": {
-        "owner": "dakra",
-        "ref": "v0.59.0",
-        "repo": "ghostel",
         "type": "github"
       }
     },
