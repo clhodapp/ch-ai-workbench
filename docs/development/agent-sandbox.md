@@ -224,7 +224,7 @@ relay that restart to the user.
 On "decline" the refusal goes into the sidecar under `declined`, with
 the time and the reason; the sidecar is write-guarded, so an agent
 cannot erase it. "Not now", a dismissed dialog, and a prompt left
-unanswered for fifteen minutes record nothing. Choosing the module with
+unanswered for 24 hours record nothing. Choosing the module with
 `enroll` or `add`, or running `undecline`, withdraws a refusal.
 
 The tools go through Claude Code's usual permission check for MCP

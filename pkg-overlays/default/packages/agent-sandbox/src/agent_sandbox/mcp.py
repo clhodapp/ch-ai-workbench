@@ -65,8 +65,9 @@ SERVER_INFO = {"name": "agent-sandbox", "version": "0.1.0"}
 PROTOCOL_VERSION = "2025-06-18"
 CONSENT_ENV = "AGENT_SANDBOX_CONSENT"
 # How long a prompt waits for the user before the request reports no
-# answer. A forgotten prompt otherwise holds the agent's turn.
-PROMPT_DEADLINE_SECONDS = 15 * 60
+# answer. Claude Code moves a tool call that runs this long to the
+# background, and the user may get to the prompt hours later.
+PROMPT_DEADLINE_SECONDS = 24 * 60 * 60
 POLL_SECONDS = 0.2
 
 # The answers that enable a module, to how long it stays chosen (None:
@@ -446,8 +447,8 @@ class Server:
                 return value, result.get("text"), ""
             return "none", None, f"The user chose not now for {name}; nothing is recorded, so you may ask later."
         if status == "timeout":
-            minutes = PROMPT_DEADLINE_SECONDS // 60
-            return "none", None, f"The user did not answer within {minutes} minutes; nothing is recorded."
+            hours = PROMPT_DEADLINE_SECONDS // 3600
+            return "none", None, f"The user did not answer within {hours} hours; nothing is recorded."
         if status == "pending":
             note = (
                 f"No prompt could be shown to the user right now. The question is stored: the user "
