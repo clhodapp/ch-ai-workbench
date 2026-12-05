@@ -284,5 +284,25 @@ say) renders its question and options without tool sections."
     (should (string-match-p "s\\'" (aref columns 3)))
     (should (equal (aref columns 4) "/elsewhere/file"))))
 
+(ert-deftest claude-consent-list-point-stays-on-rows ()
+  (let ((requests (list (claude-consent-ert--request "r1" "aaaa1111-uuid")
+                        (claude-consent-ert--request "r2" "bbbb2222-uuid"))))
+    (with-temp-buffer
+      (claude-consent-list-mode)
+      (should (memq #'claude-consent--stay-on-rows post-command-hook))
+      (setq tabulated-list-entries (claude-consent--list-entries requests))
+      (tabulated-list-print)
+      (goto-char (point-max))
+      (should-not (tabulated-list-get-id))
+      (claude-consent--stay-on-rows)
+      (should (equal (alist-get 'id (tabulated-list-get-id)) "r2"))
+      (goto-char (point-min))
+      (claude-consent--stay-on-rows)
+      (should (equal (alist-get 'id (tabulated-list-get-id)) "r1"))
+      (setq tabulated-list-entries nil)
+      (tabulated-list-print)
+      (claude-consent--stay-on-rows)
+      (should (bobp)))))
+
 (provide 'claude-consent-ert)
 ;;; claude-consent-ert.el ends here

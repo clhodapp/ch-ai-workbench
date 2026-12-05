@@ -461,7 +461,15 @@ pruned on refresh.
   (setq tabulated-list-sort-key nil)
   (setq-local revert-buffer-function (lambda (&rest _)
                                        (claude-consent--refresh)))
+  (add-hook 'post-command-hook #'claude-consent--stay-on-rows nil t)
   (tabulated-list-init-header))
+
+(defun claude-consent--stay-on-rows ()
+  "Move point from the empty line after the rows onto the last row.
+That line holds no request, so RET there would fail.  A mouse press
+below the rows, or `next-line' from the last row, leaves point on it."
+  (when (and (eobp) (not (bobp)))
+    (forward-line -1)))
 
 (defun claude-consent--list-entries (requests)
   "Rows for the list buffer from REQUESTS."
