@@ -159,9 +159,12 @@ long as this process is, so a crash needs no cleanup."
   (claude-consent--handler-file))
 
 (defun claude-consent-remove-handler ()
-  "Withdraw this Emacs as an attached answerer."
+  "Withdraw this Emacs as an attached answerer.
+The registration is removed only when it records this process: during
+a daemon rotation the new daemon registers before the old one exits."
   (let ((file (claude-consent--handler-file)))
-    (when (file-exists-p file)
+    (when (equal (alist-get 'pid (claude-consent--read-json file))
+                 (emacs-pid))
       (ignore-errors (delete-file file)))))
 
 ;;; Pending requests

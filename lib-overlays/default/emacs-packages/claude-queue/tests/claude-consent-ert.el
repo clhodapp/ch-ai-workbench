@@ -115,6 +115,17 @@ withdraws it and tolerates its absence."
       (should-not (file-exists-p file))
       (claude-consent-remove-handler))))
 
+(ert-deftest claude-consent-remove-handler-keeps-another-process ()
+  "A daemon exiting after a rotation leaves the new daemon registered."
+  (claude-consent-ert--with-spool
+    (let ((file (claude-consent-register-handler)))
+      (claude-consent--write-json
+       file `((name . "emacs") (pid . ,(1+ (emacs-pid))) (created . 1)))
+      (claude-consent-remove-handler)
+      (should (file-exists-p file))
+      (should (equal (alist-get 'pid (claude-consent--read-json file))
+                     (1+ (emacs-pid)))))))
+
 ;;; Pending requests
 
 (ert-deftest claude-consent-pending-prunes-stale ()
