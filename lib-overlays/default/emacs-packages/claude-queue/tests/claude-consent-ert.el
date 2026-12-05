@@ -126,6 +126,37 @@ withdraws it and tolerates its absence."
       (should (equal (alist-get 'pid (claude-consent--read-json file))
                      (1+ (emacs-pid)))))))
 
+(ert-deftest claude-consent-restore-handler ()
+  "A deleted registration is written again for this process; a
+registration of another process is left alone."
+  (claude-consent-ert--with-spool
+    (let ((file (claude-consent-register-handler)))
+      (delete-file file)
+      (claude-consent--restore-handler)
+      (should (equal (alist-get 'pid (claude-consent--read-json file))
+                     (emacs-pid)))
+      (claude-consent--write-json
+       file `((name . "emacs") (pid . ,(1+ (emacs-pid))) (created . 1)))
+      (claude-consent--restore-handler)
+      (should (equal (alist-get 'pid (claude-consent--read-json file))
+                     (1+ (emacs-pid)))))))
+
+(ert-deftest claude-consent-mode-watches-handlers ()
+  "The mode watches the handlers directory and removes both watches
+before withdrawing, so turning it off leaves no registration."
+  (claude-consent-ert--with-spool
+    (let ((global-mode-string nil))
+      (unwind-protect
+          (progn
+            (claude-consent-mode 1)
+            (should claude-consent-mode)
+            (should claude-consent--handler-watch)
+            (should (file-exists-p (claude-consent--handler-file))))
+        (claude-consent-mode -1))
+      (should-not claude-consent--handler-watch)
+      (should-not claude-consent--watch)
+      (should-not (file-exists-p (claude-consent--handler-file))))))
+
 ;;; Pending requests
 
 (ert-deftest claude-consent-pending-prunes-stale ()

@@ -507,6 +507,16 @@ below the rows, or `next-line' from the last row, leaves point on it."
 (defvar claude-consent--watch nil
   "Active filenotify descriptor on the pending directory, or nil.")
 
+(defvar claude-consent--handler-watch nil
+  "Active filenotify descriptor on the handlers directory, or nil.")
+
+(defun claude-consent--restore-handler (&rest _)
+  "Register this Emacs again when the handler registration is gone.
+An exiting Emacs running an older `claude-consent-remove-handler'
+deletes the registration whatever process it records."
+  (unless (file-exists-p (claude-consent--handler-file))
+    (claude-consent-register-handler)))
+
 (defvar claude-consent--pending-count 0
   "Pending requests at the last refresh, for the mode-line count.")
 
@@ -534,6 +544,13 @@ below the rows, or `next-line' from the last row, leaves point on it."
         (tabulated-list-print t)))
     (force-mode-line-update t)))
 
+(defun claude-consent--remove-watches ()
+  "Remove the filenotify watches on the spool."
+  (dolist (var '(claude-consent--watch claude-consent--handler-watch))
+    (when (symbol-value var)
+      (ignore-errors (file-notify-rm-watch (symbol-value var)))
+      (set var nil))))
+
 ;;;###autoload
 (define-minor-mode claude-consent-mode
   "Watch the consent spool and answer prompts from Emacs.
@@ -554,6 +571,10 @@ answers for dispatched agents."
                   (file-notify-add-watch
                    (claude-consent--subdirectory "pending")
                    '(change) #'claude-consent--refresh))
+            (setq claude-consent--handler-watch
+                  (file-notify-add-watch
+                   (claude-consent--subdirectory "handlers")
+                   '(change) #'claude-consent--restore-handler))
             (unless global-mode-string
               (setq global-mode-string '("")))
             (unless (memq claude-consent--mode-line-construct global-mode-string)
@@ -563,14 +584,13 @@ answers for dispatched agents."
             (claude-consent--refresh))
         (error
          (setq claude-consent-mode nil)
+         (claude-consent--remove-watches)
          (claude-consent-remove-handler)
          (message "claude-consent: spool unavailable, mode stays off (%s)"
                   (error-message-string err))))
+    (claude-consent--remove-watches)
     (claude-consent-remove-handler)
     (remove-hook 'kill-emacs-hook #'claude-consent-remove-handler)
-    (when claude-consent--watch
-      (ignore-errors (file-notify-rm-watch claude-consent--watch))
-      (setq claude-consent--watch nil))
     (setq global-mode-string
           (delq claude-consent--mode-line-construct global-mode-string))
     (setq claude-consent--pending-count 0)))
