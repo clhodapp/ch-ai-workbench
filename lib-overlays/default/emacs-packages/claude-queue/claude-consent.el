@@ -194,11 +194,15 @@ unparseable files are skipped."
     (when (file-directory-p dir)
       (dolist (file (directory-files dir t "\\.json\\'"))
         (when-let* ((request (claude-consent--read-json file)))
-          (if (not (claude-consent--request-stale-p request))
-              (push request requests)
+          (cond
+           ((claude-consent--request-stale-p request)
             (ignore-errors (delete-file file))
             (when-let* ((id (alist-get 'id request)))
-              (ignore-errors (delete-file (claude-consent--answer-file id))))))))
+              (ignore-errors (delete-file (claude-consent--answer-file id)))))
+           ;; Answered, waiting for its asker to pick the answer up.
+           ((file-exists-p (claude-consent--answer-file
+                            (or (alist-get 'id request) ""))))
+           (t (push request requests))))))
     (seq-sort-by (lambda (request) (or (alist-get 'created request) 0))
                  #'< requests)))
 
@@ -284,7 +288,11 @@ exactly this request and is never replayed -- a re-ask re-escalates."
                (answered . ,(floor (float-time))))
              (when (and text (not (string-blank-p text)))
                `((text . ,text)))))
-    (message "claude-consent: %s -> %s" (claude-consent--title request) value)))
+    (if (equal (alist-get 'mode request) "stored")
+        (message "claude-consent: %s -> %s (applies when %s asks again)"
+                 (claude-consent--title request) value
+                 (or (alist-get 'session_id request) "its asker"))
+      (message "claude-consent: %s -> %s" (claude-consent--title request) value))))
 
 (defun claude-consent--request-here ()
   "The consent request this buffer or line refers to."

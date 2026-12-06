@@ -191,6 +191,24 @@ before withdrawing, so turning it off leaves no registration."
                                      (claude-consent--subdirectory "pending"))))
       (should-not (file-exists-p (claude-consent--answer-file "dead-1"))))))
 
+(ert-deftest claude-consent-pending-skips-answered ()
+  "A stored request whose answer is written stays in the spool for its
+asker but leaves the list."
+  (claude-consent-ert--with-spool
+    (claude-consent-ert--spool-request
+     (claude-consent-ert--request "stored-1" "abcd1234-rest"
+                                  '(mode . "stored") '(pid . :null)))
+    (claude-consent-ert--spool-request
+     (claude-consent-ert--request "live-1" "abcd1234-rest"))
+    (claude-consent--deliver (car (claude-consent-pending-requests)) "allow")
+    (should (equal (mapcar (lambda (r) (alist-get 'id r))
+                           (claude-consent-pending-requests))
+                   '("live-1")))
+    (should (file-exists-p
+             (expand-file-name "stored-1.json"
+                               (claude-consent--subdirectory "pending"))))
+    (should (file-exists-p (claude-consent--answer-file "stored-1")))))
+
 (ert-deftest claude-consent-pending-count-by-prefix ()
   (claude-consent-ert--with-spool
     (claude-consent-ert--spool-request
