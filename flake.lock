@@ -856,11 +856,11 @@
         "nixpkgs-lib": "nixpkgs-lib_19"
       },
       "locked": {
-        "lastModified": 1796068685,
-        "narHash": "sha256-0ZYiB6Yy6YQPmvJBGByfF3pmcgC+xtJ9JiY7o8Kx1RM=",
+        "lastModified": 1796575195,
+        "narHash": "sha256-EkoZyQTY1MOMDUSe+U6EzYzx20WU3L01bywV4I8kuqE=",
         "owner": "clhodapp",
         "repo": "merman-nix",
-        "rev": "2831058dd86fd0ba655819eaebca3ee54f7f3e80",
+        "rev": "dde6620cafe679156c8fa21399d607af4a081200",
         "type": "github"
       },
       "original": {
