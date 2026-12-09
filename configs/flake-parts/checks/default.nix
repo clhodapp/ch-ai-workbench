@@ -258,6 +258,7 @@
       # The hook packages from this layer's library, so the checks
       # below drive the same scripts a real configuration installs.
       claudePushPrCheckHook = workbench.mkClaudePushPrCheckHook { inherit pkgs; };
+      claudeDirenvHook = workbench.mkClaudeDirenvHook { inherit pkgs; };
       claudePrOriginHook = workbench.mkClaudePrOriginHook { inherit pkgs; };
       claudeStackReminderHook = workbench.mkClaudeStackReminderHook { inherit pkgs; };
       claudeRedactHook = workbench.mkClaudeRedactHook { inherit pkgs; };
@@ -1766,6 +1767,99 @@
               touch $out
             '';
 
+        # The direnv hook through one session. The check stands in
+        # for Claude Code in handling the environment files: each
+        # event writes its file, a directory change empties the
+        # CwdChanged and FileChanged files, and a Bash command
+        # sources the SessionStart, CwdChanged and FileChanged
+        # files in that order. Starting in a/ loads it; cd to b/,
+        # which has no .envrc, unloads it; cd to c/ loads c/; an
+        # allowed edit of c/.envrc reloads, and an edit left
+        # unallowed unloads and reports the block. A compaction
+        # writes nothing, PATH never carries the hook's tools, and
+        # SessionEnd deletes the kept files.
+        claude-direnv-hook =
+          pkgs.runCommand "claude-direnv-hook"
+            {
+              nativeBuildInputs = [
+                pkgs.direnv
+                pkgs.jq
+              ];
+            }
+            ''
+              hook=${lib.getExe claudeDirenvHook}
+              export HOME="$TMPDIR/home" XDG_STATE_HOME="$TMPDIR/state"
+              export XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME"
+              unset FOO BAR
+              w=$TMPDIR/work env=$TMPDIR/session-env
+              mkdir -p "$w/a" "$w/b" "$w/c" "$env"
+              printf 'export FOO=a\nwatch_file extra\n' >"$w/a/.envrc"
+              printf 'export FOO=c BAR=c\n' >"$w/c/.envrc"
+              direnv allow "$w/a"
+              direnv allow "$w/c"
+              basepath=$PATH
+
+              run() { # event file payload-fields
+                jq -cn --arg e "$1" "{session_id: \"sess-1\", hook_event_name: \$e} + $3" \
+                  | CLAUDE_ENV_FILE="$env/$2" "$hook" >"$TMPDIR/out.json"
+              }
+              sees() { # what a Bash command sees: VAR
+                ( for f in sessionstart cwdchanged filechanged; do
+                    [ -e "$env/$f" ] && eval "$(<"$env/$f")"
+                  done
+                  printf '%s' "''${!1-unset}" )
+              }
+              cd_to() {
+                : >"$env/cwdchanged"; : >"$env/filechanged"
+                run CwdChanged cwdchanged "{cwd: \"$w/$1\", old_cwd: \"$w\", new_cwd: \"$w/$1\"}"
+              }
+              watches() { jq -r '.hookSpecificOutput.watchPaths | join(" ")' "$TMPDIR/out.json"; }
+              # direnv compares the mtimes of the files it watches in
+              # whole seconds, so an edit is dated after the load
+              # before it.
+              later() { touch -d "@$(($(date +%s) + $1))" "$2"; }
+
+              run SessionStart sessionstart "{cwd: \"$w/a\", source: \"startup\"}"
+              [ "$(sees FOO)" = a ]
+              watches | grep -q "$w/a/.envrc"
+              watches | grep -q "$w/a/extra"
+              [ "$(sees PATH)" = "$basepath" ]
+
+              cd_to b
+              [ "$(sees FOO)" = unset ]
+              [ "$(sees PATH)" = "$basepath" ]
+              if watches | grep -q "$w/a/"; then exit 1; fi
+
+              cd_to c
+              [ "$(sees FOO)" = c ]
+              [ "$(sees BAR)" = c ]
+              watches | grep -q "$w/c/.envrc"
+
+              printf 'export FOO=c2\n' >"$w/c/.envrc"
+              later 5 "$w/c/.envrc"
+              direnv allow "$w/c"
+              run FileChanged filechanged "{cwd: \"$w/c\", file_path: \"$w/c/.envrc\", event: \"change\"}"
+              [ "$(sees FOO)" = c2 ]
+              [ "$(sees BAR)" = unset ]
+              jq -e 'has("systemMessage") | not' "$TMPDIR/out.json" >/dev/null
+
+              printf 'export FOO=c3\n' >"$w/c/.envrc"
+              later 10 "$w/c/.envrc"
+              run FileChanged filechanged "{cwd: \"$w/c\", file_path: \"$w/c/.envrc\", event: \"change\"}"
+              [ "$(sees FOO)" = unset ]
+              jq -e '.systemMessage | test("blocked")' "$TMPDIR/out.json" >/dev/null
+
+              cp "$env/sessionstart" "$TMPDIR/before"
+              run SessionStart sessionstart "{cwd: \"$w/c\", source: \"compact\"}"
+              cmp "$env/sessionstart" "$TMPDIR/before"
+
+              [ -d "$XDG_STATE_HOME/claude-direnv-hook/sess-1" ]
+              run SessionEnd none '{cwd: "/"}'
+              [ ! -e "$XDG_STATE_HOME/claude-direnv-hook/sess-1" ]
+              touch $out
+            '';
+
         # The stacked pull request reminder: gh pr create into a
         # branch other than main, master or develop (as --base X,
         # --base=X, -B X and quoted) names the pull request and the
@@ -2101,6 +2195,7 @@
           claude-push-pr-check-hook = check "build" "the push PR-state hook denies a push once, lets the identical re-issue through and stays silent on everything else";
           claude-tic-check-table = check "build" "each regex table entry with an ignore pattern fires on its positive sentences and stays silent on what its ignore pattern removes";
           claude-tic-check-judge = check "build" "the tic-check hooks route each write to the judge dimensions it calls for and report the scores as context";
+          claude-direnv-hook = check "build" "the direnv hook loads, reloads and unloads the environment of a session as it changes directory and its .envrc changes, and keeps PATH clear of its tools";
           claude-pr-origin-hook = check "build" "the pull-request origin hook records each link that gh pr create and gh-stack print, and nothing else";
           claude-stack-reminder-hook = check "build" "the stack reminder hook names GitHub stacks after gh pr create opens a pull request into a branch other than main, master or develop, and stays silent on everything else";
           claude-redact-hook = check "build" "the redact hook replaces a token in a tool result and marks the read for the reveal hook";

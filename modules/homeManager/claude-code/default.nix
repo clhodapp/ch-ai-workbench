@@ -259,6 +259,21 @@ let
   # (script: claude-pr-origin-hook.sh).
   claudePrOriginHook = workbench.mkClaudePrOriginHook { inherit pkgs; };
 
+  # SessionStart, CwdChanged and FileChanged hook: the Bash commands
+  # of a session get the environment direnv loads for their directory,
+  # reloaded on cd and when a file direnv watches changes; SessionEnd
+  # deletes what the hook kept for the session
+  # (script: claude-direnv-hook.sh). It runs the direnv of
+  # programs.direnv, so it reads the same direnvrc (nix-direnv
+  # included) and allow records as the shell.
+  claudeDirenvHook = workbench.mkClaudeDirenvHook {
+    inherit pkgs;
+    direnv = config.programs.direnv.package;
+  };
+  # A cold `use flake` evaluates and builds a devShell before the
+  # export comes back, which can take minutes.
+  direnvHookTimeout = 600;
+
   # PostToolUse hook on Bash: a gh pr create whose base is a branch
   # other than main, master or develop hands the model a note that
   # GitHub has stacked pull requests, and that a chain of pull
@@ -593,7 +608,12 @@ in
         stack-reminder, the PostToolUse hook on Bash that reminds the
         model of GitHub stacked pull requests when gh pr create opens
         a pull request into a branch other than main, master or
-        develop.
+        develop. When programs.direnv is enabled it seeds
+        direnv-session-start, direnv-cwd, direnv-file and
+        direnv-session-end, the SessionStart, CwdChanged, FileChanged
+        and SessionEnd entries of one hook that writes the export of
+        direnv for the session's directory to CLAUDE_ENV_FILE, so Bash
+        commands see what a shell in that directory would see.
       '';
     };
 
@@ -1480,7 +1500,25 @@ in
         command = "claude-stack-reminder-hook";
         package = claudeStackReminderHook;
       };
-    };
+    }
+    //
+      lib.mapAttrs
+        (
+          _name: event:
+          {
+            enable = lib.mkDefault config.programs.direnv.enable;
+            inherit event;
+            command = "claude-direnv-hook";
+            package = claudeDirenvHook;
+          }
+          // lib.optionalAttrs (event != "SessionEnd") { timeout = direnvHookTimeout; }
+        )
+        {
+          direnv-session-start = "SessionStart";
+          direnv-cwd = "CwdChanged";
+          direnv-file = "FileChanged";
+          direnv-session-end = "SessionEnd";
+        };
 
     home.packages = [
       cfg.consentPackage
