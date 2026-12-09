@@ -1008,8 +1008,10 @@
               claude = lib.getExe llmAgents.claude-code;
               landlockShim = lib.getExe self.packages.${system}.landlock-shim;
               codexSettings = agentsConfiguration.config.home.activation.codexSettings.data;
+              # The opencode module writes the plugin lock file for
+              # OpenCode 1 only; OpenCode 2 starts without it.
               opencodePluginDependencies =
-                agentsConfiguration.config.home.activation.opencodePluginDependencies.data;
+                agentsConfiguration.config.home.activation.opencodePluginDependencies.data or "";
               agentSandboxConfig = "${agentsConfiguration.config.home-files}/.config/agent-sandbox";
               # The profile of the configuration, first on PATH as on
               # a host: sandboxed commands run with the PATH of the
@@ -1067,8 +1069,10 @@
               [mcp_servers.emacs.tools.mark]
               approval_mode = "approve"
               EOF
-              eval "$opencodePluginDependencies"
-              test -d "$XDG_CONFIG_HOME/opencode/node_modules"
+              if [ -n "$opencodePluginDependencies" ]; then
+                eval "$opencodePluginDependencies"
+                test -d "$XDG_CONFIG_HOME/opencode/node_modules"
+              fi
 
               python3 ${self}/tests/agent-sandbox/mock-inference.py 127.0.0.2 ${toString mockPort} "$TMPDIR/requests.jsonl" &
               for _ in $(seq 50); do
