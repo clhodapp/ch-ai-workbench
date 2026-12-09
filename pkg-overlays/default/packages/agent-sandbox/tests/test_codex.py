@@ -356,6 +356,23 @@ class CodexTest(unittest.TestCase):
         args[args.index("--permission-profile") + 1] = json.dumps(native)
         self.assertNotIn("--bind", bwrap_command(args, policy))
 
+    def test_private_tmp_aliases_accept_the_scratch_as_a_path_grant(self):
+        # Codex 0.174 names the scratch directory by its path.
+        native = {"file_system": {"entries": [
+            {"access": "read", "path": {"type": "special", "value": {"kind": "slash_tmp"}}},
+            {"access": "write", "path": {"type": "path", "path": str(self.scratch)}},
+        ]}}
+        args = ["--ro-bind", "/", "/", "--", "/bin/codex", "--apply-seccomp-then-exec",
+                "--permission-profile", json.dumps(native), "--", "/bin/sh"]
+        policy = {"bwrap": "/bin/bwrap", "sockets": None, "config": {
+            "shell_environment_policy": {"set": {"TMPDIR": str(self.scratch)}},
+        }}
+        with mock.patch("agent_sandbox.codex.Path.is_dir", return_value=False):
+            self.assertEqual(private_tmp_bindings(args, policy), ["--bind", str(self.scratch), "/tmp"])
+        native["file_system"]["entries"][1]["path"]["path"] = "/elsewhere"
+        args[args.index("--permission-profile") + 1] = json.dumps(native)
+        self.assertEqual(private_tmp_bindings(args, policy), [])
+
     def test_missing_native_stage_fails_closed(self):
         with self.assertRaisesRegex(ToolError, "native"):
             bwrap_command(["--", "/bin/zsh"], {"bwrap": "/bin/bwrap", "sockets": []})

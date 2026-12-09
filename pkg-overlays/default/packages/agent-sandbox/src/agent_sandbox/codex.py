@@ -515,13 +515,19 @@ def private_tmp_bindings(args: list[str], policy: dict[str, Any]) -> list[str]:
     try:
         native = json.loads(args[args.index("--permission-profile") + 1])
         entries = native.get("file_system", {}).get("entries", [])
+        temporary = policy.get("config", {}).get("shell_environment_policy", {}).get("set", {}).get("TMPDIR")
+        # Codex names the scratch grant either as the special tmpdir
+        # entry or, from 0.174, as a write grant on the TMPDIR path.
         scratch_writable = any(
             entry.get("access") == "write"
-            and entry.get("path", {}).get("type") == "special"
-            and entry["path"].get("value", {}).get("kind") == "tmpdir"
+            and (
+                (entry.get("path", {}).get("type") == "special"
+                 and entry["path"].get("value", {}).get("kind") == "tmpdir")
+                or (entry.get("path", {}).get("type") == "path"
+                    and temporary is not None and entry["path"].get("path") == temporary)
+            )
             for entry in entries
         )
-        temporary = policy.get("config", {}).get("shell_environment_policy", {}).get("set", {}).get("TMPDIR")
         if scratch_writable and temporary and Path(temporary).is_absolute():
             temporary_binds = ["--bind", temporary, "/tmp"]
             if Path("/var/tmp").is_dir():
