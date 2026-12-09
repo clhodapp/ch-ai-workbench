@@ -113,7 +113,6 @@ enrollment = tomllib.loads((root / ".codex/config.toml").read_text())
 assert enrollment["permissions"] == policy["config"]["permissions"]
 assert enrollment["shell_environment_policy"]["set"] == {
     "SANDBOX_RUNTIME": "1", "AGENT_SANDBOX_ROOT": str(root),
-    "PATH": policy["path"],
 }
 assert str(Path(os.environ["TMPDIR"]).parent) not in json.dumps(enrollment)
 blocked_credential = subprocess.run([

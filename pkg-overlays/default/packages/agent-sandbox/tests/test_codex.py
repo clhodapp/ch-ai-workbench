@@ -23,8 +23,8 @@ class CodexTest(unittest.TestCase):
         self.scratch.mkdir(parents=True)
         self.settings = {
             "filesystem": {
-                "denyRead": ["/nix/store"],
-                "allowRead": ["/nix/store/tool"],
+                "denyRead": ["/srv/private"],
+                "allowRead": ["/srv/private/tool"],
                 "allowWrite": [str(self.root), str(self.scratch), "/state/tool"],
                 "denyWrite": [str(self.root / ".agent-sandbox/binding.json")],
             },
@@ -46,8 +46,8 @@ class CodexTest(unittest.TestCase):
         self.assertEqual(fs[":tmpdir"], "write")
         self.assertNotIn(str(self.scratch), fs)
         self.assertEqual(fs["/state/tool"], "write")
-        self.assertEqual(fs["/nix/store"], "deny")
-        self.assertEqual(fs["/nix/store/tool"], "read")
+        self.assertEqual(fs["/srv/private"], "deny")
+        self.assertEqual(fs["/srv/private/tool"], "read")
         self.assertEqual(fs[str(self.root / ".agent-sandbox/binding.json")], "read")
         self.assertEqual(fs[str(self.scratch.parent.parent)], "read")
 
@@ -65,7 +65,7 @@ class CodexTest(unittest.TestCase):
         config = configuration(self.settings, self.root, self.scratch)
         net = config["permissions"][permission_profile_id(self.root)]["network"]
         self.assertEqual(net["domains"], {"*": "allow", "blocked.github.com": "deny"})
-        self.assertEqual(config["permissions"][permission_profile_id(self.root)]["filesystem"]["/nix/store"], "deny")
+        self.assertEqual(config["permissions"][permission_profile_id(self.root)]["filesystem"]["/srv/private"], "deny")
 
     def test_profile_does_not_change_between_launches(self):
         import copy
@@ -116,14 +116,14 @@ class CodexTest(unittest.TestCase):
         old = runtime / "run-789"
         (old / "bin").mkdir(parents=True)
         old.chmod(0o700)
-        config = configuration(self.settings, self.root, self.scratch, command_path="/old/bin")
+        config = configuration(self.settings, self.root, self.scratch)
         policy_file = old / "codex.json"
         policy_file.write_text(json.dumps({"config": config, "sockets": ["/run/old.sock"]}))
         import copy
         settings = copy.deepcopy(self.settings)
         settings["network"]["allowUnixSockets"].append("/state/udev.sock")
         env = {"LD_PRELOAD": "/nix/store/tool/lib/bridge.so", "AGENT_SANDBOX_UDEV_SOCKET": "/state/udev.sock"}
-        new = configuration(settings, self.root, self.scratch, command_path="/old/bin", module_env=env)
+        new = configuration(settings, self.root, self.scratch, module_env=env)
         with mock.patch("agent_sandbox.run.runtime_dir", return_value=runtime):
             refresh_runtime_command_environment(self.root, new, {"shell": "/bin/sh", "cli": "/cli"})
         value = json.loads(policy_file.read_text())
@@ -143,15 +143,17 @@ class CodexTest(unittest.TestCase):
         manifest = other / ".agent-sandbox/codex-config.json"
         binding = other / ".agent-sandbox/binding.json"
         binding.write_text(json.dumps({"modules": ["a16"], "applied": {}}))
-        config = configuration(self.settings, other, self.scratch, command_path="/new/tools")
+        config = configuration(self.settings, other, self.scratch)
         config["permissions"][permission_profile_id(other)]["network"]["unix_sockets"] = {"/run/a16.sock": "allow"}
         manifest.write_text(json.dumps({"target": str(other / ".codex/config.toml"), "applied": config}))
         native = {"file_system": {"entries": [{"path": {"type": "path", "path": str(p)}, "access": "read"} for p in (manifest, binding)]}}
         args = ["--sandbox-policy-cwd", str(other), "--permission-profile", json.dumps(native)]
-        old = {"command_env": {"AGENT_SANDBOX_ROOT": str(self.root)}, "sockets": ["/run/old.sock"]}
+        old = {"command_env": {"AGENT_SANDBOX_ROOT": str(self.root)}, "sockets": ["/run/old.sock"],
+               "path": "/launch/bin"}
         result = policy_for_command(args, old)
         self.assertEqual(result["sockets"], ["/run/a16.sock"])
-        self.assertEqual(result["path"], "/new/tools")
+        # The guarded clone's config sets no PATH, so the launch PATH stays.
+        self.assertEqual(result["path"], "/launch/bin")
         self.assertEqual(old["sockets"], ["/run/old.sock"])
         tail = ["--allow", "/run/old.sock", "--", "/bin/target"]
         argv, env = socket_boundary_command(tail, "/bin/landlock", old["command_env"], cwd=other, guarded=True)
@@ -193,41 +195,30 @@ class CodexTest(unittest.TestCase):
         old.chmod(0o700)
         wrapper = old / "bin/bwrap"
         wrapper.write_text("old launcher")
-        config = configuration(self.settings, self.root, self.scratch, command_path="/old/gh")
+        config = configuration(self.settings, self.root, self.scratch)
         policy_file = old / "codex.json"
-        policy_file.write_text(json.dumps({"config": config, "sockets": ["/run/allowed.sock"]}))
-        new = configuration(self.settings, self.root, self.scratch, command_path="/enrolled/github/bin")
+        policy_file.write_text(json.dumps({"config": config, "sockets": ["/run/allowed.sock"],
+                                           "path": "/launch/bin"}))
+        new = configuration(self.settings, self.root, self.scratch)
         base = {"shell": "/bin/sh", "cli": "/current/agent-sandbox", "nativeBwrap": "/current/native-bwrap"}
         with mock.patch("agent_sandbox.run.runtime_dir", return_value=runtime):
             refresh_runtime_command_environment(self.root.parent / "unrelated", new, base)
             self.assertEqual(wrapper.read_text(), "old launcher")
             refresh_runtime_command_environment(self.root, new, base)
         value = json.loads(policy_file.read_text())
-        self.assertEqual(value["command_env"]["PATH"], "/enrolled/github/bin")
+        self.assertNotIn("PATH", value["command_env"])
+        self.assertEqual(value["command_env"]["AGENT_SANDBOX_ROOT"], str(self.root))
         self.assertEqual(value["bwrap"], "/current/native-bwrap")
-        self.assertEqual(value["path"], "/enrolled/github/bin")
+        # The runtime keeps the PATH it was launched with.
+        self.assertEqual(value["path"], "/launch/bin")
         self.assertEqual(value["sockets"], ["/run/allowed.sock", "/run/nix.sock"])
         self.assertEqual(value["config"], config)
         self.assertIn("/current/agent-sandbox", wrapper.read_text())
         self.assertEqual(wrapper.stat().st_mode & 0o777, 0o500)
 
-    def test_runtime_path_refresh_cannot_outrun_a_store_mask(self):
-        runtime = self.root.parent / "masked-runtimes"
-        old = runtime / "run-456"
-        (old / "bin").mkdir(parents=True)
-        old.chmod(0o700)
-        (old / "bin/bwrap").write_text("old launcher")
-        config = configuration(self.settings, self.root, self.scratch, command_path="/old/gh")
-        policy_file = old / "codex.json"
-        policy_file.write_text(json.dumps({"config": config}))
-        import copy
-        settings = copy.deepcopy(self.settings)
-        settings["filesystem"]["allowRead"].append("/nix/store/new-gh")
-        new = configuration(settings, self.root, self.scratch, command_path="/nix/store/new-gh/bin")
-        with mock.patch("agent_sandbox.run.runtime_dir", return_value=runtime):
-            refresh_runtime_command_environment(self.root, new, {"shell": "/bin/sh", "cli": "/new/cli"})
-        self.assertNotIn("command_env", json.loads(policy_file.read_text()))
-        self.assertEqual((old / "bin/bwrap").read_text(), "old launcher")
+    def test_persisted_command_environment_sets_no_path(self):
+        config = configuration(self.settings, self.root, self.scratch)
+        self.assertNotIn("PATH", config["shell_environment_policy"]["set"])
 
     def test_git_override_is_opt_in_and_keeps_explicit_guards(self):
         self.assertNotIn(str(self.root / ".git"),

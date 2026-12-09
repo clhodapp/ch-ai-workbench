@@ -64,6 +64,7 @@ pkgs.testers.runNixOSTest {
       ];
       home.stateVersion = "25.05";
       programs.git.enable = true;
+      home.packages = [ pkgs.python3 ];
       home.file.".config/gh/hosts.yml".text = ''
         github.com:
             user: vm-alice
@@ -84,20 +85,14 @@ pkgs.testers.runNixOSTest {
       ch-ai-workbench.agent-sandbox = {
         enable = true;
         emacsMcpCommand = [ ];
-        runtime.claudePackage = pkgs.hello;
         runtime.sandboxRuntimePackage = llmAgents.sandbox-runtime;
         trustedExecutables.github-auth-token.environment.DBUS_SESSION_BUS_ADDRESS = "";
         modules = {
           vm-runtime = {
-            toolset = [
-              pkgs.python3
-              pkgs.git
-            ];
             allowedDomains = [ "127.0.0.3" ];
             allowLocalBinding = true;
           };
           github = {
-            toolset = [ pkgs.gh ];
             githubKeyring = true;
             allowedDomains = [
               "github.com"
@@ -105,7 +100,6 @@ pkgs.testers.runNixOSTest {
             ];
           };
           bare-gh = {
-            toolset = [ pkgs.gh ];
             allowedDomains = [
               "github.com"
               "api.github.com"
@@ -155,15 +149,15 @@ pkgs.testers.runNixOSTest {
         alice("printf ghp_vm_keyring_fixture | ${pkgs.libsecret}/bin/secret-tool store --label=github-vm service gh:github.com username vm-alice")
         alice("test \"$(${lib.getExe pkgs.gh} auth token --hostname github.com)\" = ghp_vm_keyring_fixture")
         alice("! grep -q oauth_token ~/.config/gh/hosts.yml")
-    with subtest("cached Codex environment is repaired and the other clone stays denied"):
+    with subtest("a running Codex thread keeps its credential route and the other clone stays denied"):
         try:
             result = alice(
                 "PYTHONPATH=${sandbox}/${pkgs.python3.sitePackages} "
                 "${lib.getExe pkgs.python3} ${self}/tests/agent-sandbox/github-keyring-lifecycle.py "
-                "${lib.getExe llmAgents.codex} ${lib.getExe pkgs.gh}"
+                "${lib.getExe llmAgents.codex}"
             )
             print(result)
-            assert "cached thread repaired without restart; other clone denied" in result
+            assert "route kept across sync; other clone denied" in result
         except Exception:
             print(machine.execute("cat /home/alice/codex-keyring-api.log")[1])
             print(machine.execute("journalctl --no-pager -u home-manager-alice.service | tail -50")[1])

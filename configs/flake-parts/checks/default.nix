@@ -68,13 +68,11 @@
       mermanMmdcShim = pkgs.writeShellScriptBin "mmdc" ''exec ${lib.getExe merman} mmdc "$@"'';
 
       # Sandbox modules covering each composition rule the CLI
-      # applies to real parts: a closure-masked module, one that
-      # requires another, a base module, a unix socket, and one
-      # that unmasks the store. Any package stands in for the CLI
-      # a host runs: the check composes parts, not a live sandbox.
+      # applies to real parts: a plain module, one that requires
+      # another, a base module, a unix socket, and one that grants
+      # nix. The check composes parts, not a live sandbox.
       sandboxModules = {
         enable = true;
-        runtime.claudePackage = pkgs.hello;
         # An srt that records how `agent-sandbox run` called it: its
         # arguments, its settings file, and one variable of the
         # agent's environment.
@@ -93,25 +91,18 @@
         modules = {
           search = {
             description = "a searcher";
-            toolset = [ pkgs.fd ];
+            allowWrite = [ "/build/search-index" ];
           };
-          git = {
-            toolset = [ pkgs.git ];
-            allowedDomains = [ "github.com" ];
-          };
+          git.allowedDomains = [ "github.com" ];
           github = {
             requires = [ "git" ];
-            toolset = [ pkgs.gh ];
             allowedDomains = [ "*.githubusercontent.com" ];
           };
           agent = {
             allowedDomains = [ "*.anthropic.com" ];
             allowUnixSockets = [ "/run/agent.sock" ];
           };
-          nix = {
-            allowNix = true;
-            toolset = [ pkgs.hello ];
-          };
+          nix.allowNix = true;
           forge.trustedExecutables = [ "greet" ];
           # Nodes the Nix build sandbox has: a glob, a symlink
           # (/dev/stdin resolves to /dev/null when stdin is
@@ -140,7 +131,7 @@
         };
       };
 
-      sandboxHomeFiles =
+      sandboxConfiguration =
         (inputs.home-manager.lib.homeManagerConfiguration {
           inherit pkgs;
           modules = [
@@ -152,7 +143,11 @@
               ch-ai-workbench.agent-sandbox = sandboxModules;
             }
           ];
-        }).config.home-files;
+        }).config;
+      sandboxHomeFiles = sandboxConfiguration.home-files;
+      # The bin directory of the profile the configuration installs,
+      # where the wrappers and the trusted-executable stubs are.
+      sandboxProfile = "${sandboxConfiguration.home.path}/bin";
 
       # Home-manager configurations of `tester` that select the
       # microvm module with the given kinds of ch-microvm and the
@@ -441,11 +436,16 @@
           home.username = "tester";
           home.homeDirectory = "/build/home";
           home.stateVersion = "25.05";
+          # The tools the probes run inside the sandbox, from the
+          # profile the check puts on PATH.
+          home.packages = [
+            pkgs.git
+            pkgs.procps
+            pkgs.python3
+            pkgs.zsh
+          ];
           ch-ai-workbench.agent-sandbox = {
             enable = true;
-            # The Claude Code that the check runs, so its closure is
-            # readable inside the sandbox it builds for Bash commands.
-            runtime.claudePackage = llmAgents.claude-code;
             runtime.sandboxRuntimePackage = llmAgents.sandbox-runtime;
             # The stand-in of the Emacs bridge, served from
             # outside the sandbox.
@@ -459,10 +459,6 @@
                 "git"
                 "github"
               ];
-              toolset = [
-                pkgs.python3
-                pkgs.zsh
-              ];
               # Codex's native domain policies are host-scoped.
               allowedDomains = [ "127.0.0.2" ];
               allowLocalBinding = true;
@@ -473,12 +469,10 @@
             };
             modules.git = {
               description = "Git repository writes";
-              toolset = [ pkgs.git ];
               allowGit = true;
             };
             modules.github = {
               description = "GitHub CLI with keyring credentials";
-              toolset = [ pkgs.gh ];
               githubKeyring = true;
             };
             trustedExecutables.github-auth-token.program = toString (
@@ -688,25 +682,31 @@
               agent-sandbox list | tee list.txt
               grep -qx 'agent (in every enrollment)' list.txt
               grep -qx 'github (requires git)' list.txt
-              grep -qx 'nix (unmasks the store)' list.txt
+              grep -qx 'nix' list.txt
               grep -qx 'search: a searcher' list.txt
 
               git init -q repo
               agent-sandbox enroll search github -C repo
               settings=repo/.claude/settings.local.json
               jq -e '.sandbox.failIfUnavailable and (.sandbox.allowUnsandboxedCommands | not)' "$settings"
-              jq -e '.sandbox.filesystem.denyRead == ["/nix/store"]' "$settings"
-              for pkg in ${pkgs.fd} ${pkgs.gh} ${pkgs.git} ${pkgs.hello}; do
-                jq -e --arg p "$pkg" '.sandbox.filesystem.allowRead | index($p)' "$settings"
-              done
+              jq -e '.sandbox.filesystem | has("denyRead") or has("allowRead") | not' "$settings"
+              jq -e '.sandbox.filesystem.allowWrite == ["/build/search-index"]' "$settings"
+              jq -e '.env | has("PATH") | not' "$settings"
               jq -e '.sandbox.network.allowedDomains | sort == ["*.anthropic.com", "*.githubusercontent.com", "github.com"]' "$settings"
               jq -e '.sandbox.network.allowUnixSockets == ["/run/agent.sock"] and .sandbox.network.allowAllUnixSockets' "$settings"
               jq -e '.env.AGENT_SANDBOX_UNIX_SOCKETS == "/run/agent.sock"' "$settings"
               jq -e '.env.AGENT_SANDBOX_DEVICES == ""' "$settings"
               shell=$(jq -r .env.SHELL "$settings")
               case "$shell" in *agent-sandbox-socket-shell/bin/bash) ;; *) echo "SHELL is $shell"; exit 1 ;; esac
-              for cmd in fd gh git ssh agent-sandbox bwrap; do
-                PATH=$(jq -r .env.PATH "$settings") command -v "$cmd"
+              # The profile holds the CLI, the sandbox tools and the
+              # wrappers, which take priority over the real tools.
+              for cmd in agent-sandbox socat rg which; do
+                test -x "${sandboxProfile}/$cmd"
+              done
+              for cmd in ssh gh bwrap; do
+                case "$(readlink -f "${sandboxProfile}/$cmd")" in
+                  *-openssh-*|*-gh-*|*-bubblewrap-*) echo "the profile's $cmd is not the wrapper"; exit 1 ;;
+                esac
               done
               agent-sandbox status -C repo
 
@@ -719,7 +719,7 @@
 
               agent-sandbox add nix -C repo
               jq -e '.sandbox.filesystem | has("denyRead") | not' "$settings"
-              jq -e '.sandbox.filesystem.allowWrite == ["/home/tester/.cache/nix"]' "$settings"
+              jq -e '.sandbox.filesystem.allowWrite | sort == ["/build/search-index", "/home/tester/.cache/nix"]' "$settings"
               jq -e '.sandbox.network.allowUnixSockets | sort == ["/nix/var/nix/daemon-socket/socket", "/run/agent.sock"]' "$settings"
 
               agent-sandbox drop nix github -C repo
@@ -737,8 +737,8 @@
               tail -n 3 "$SRT_PROBE/args" | tr '\n' ' ' | grep -qx -- '/bin/agent --inside work '
               test "$(cat "$SRT_PROBE/env")" = set
               srt_settings="$SRT_PROBE/settings.json"
-              jq -e '.filesystem.denyRead == ["/nix/store"]' "$srt_settings"
-              jq -e --arg p ${pkgs.fd} '.filesystem.allowRead | index($p)' "$srt_settings"
+              jq -e '.filesystem.denyRead == []' "$srt_settings"
+              jq -e '.filesystem.allowWrite | index("/build/search-index")' "$srt_settings"
               jq -e --arg r "$PWD/repo" '.filesystem.allowWrite[0] == $r' "$srt_settings"
               jq -e --arg r "$PWD/repo" '.filesystem.denyWrite | index($r + "/.agent-sandbox/binding.json")' "$srt_settings"
               jq -e '.network.allowedDomains == ["*.anthropic.com"]' "$srt_settings"
@@ -749,15 +749,14 @@
               # What a module allows, read from the parts the
               # module builds, and a recorded refusal.
               agent-sandbox show github -C repo | tee show.txt
-              grep -qx 'Commands put on PATH: gh' show.txt
-              grep -qx 'From packages: ${pkgs.gh.name}' show.txt
+              grep -qx 'Network domains reachable: \*.githubusercontent.com' show.txt
               grep -qx 'Enabling it also enables: git' show.txt
               agent-sandbox decline nix --reason 'no store here' -C repo
               agent-sandbox status -C repo | grep -q 'declined \[nix\]'
 
-              # A device list, and the bwrap wrapper applying it. A
-              # bwrap that prints its arguments stands in for the
-              # real one after the wrapper on PATH.
+              # A device list, and the bwrap wrapper of the profile
+              # applying it. A bwrap that prints its arguments stands
+              # in for the real one after the wrapper on PATH.
               git init -q repo3
               agent-sandbox enroll devices -C repo3
               settings3=repo3/.claude/settings.local.json
@@ -765,8 +764,7 @@
               test "$devices" = "$(printf '%s\n' '/dev/zer*' /dev/stdin /dev/shm /dev/agent-sandbox-absent)"
               agent-sandbox show devices -C repo3 \
                 | grep -qx 'Device nodes openable: /dev/zer\*, /dev/stdin, /dev/shm, /dev/agent-sandbox-absent'
-              wrapper=$(PATH=$(jq -r .env.PATH "$settings3") command -v bwrap)
-              case "$wrapper" in *-bubblewrap-*) echo "PATH finds $wrapper first"; exit 1 ;; esac
+              wrapper=$(readlink -f "${sandboxProfile}/bwrap")
               mkdir recorder
               printf '#!${pkgs.bash}/bin/sh\nprintf "%%s\\n" "$@"\n' > recorder/bwrap
               chmod +x recorder/bwrap
@@ -785,6 +783,10 @@
               fi
               test "$(wrap "$devices" --version)" = --version
               test "$(wrap "" --dev /dev true)" = "$(printf '%s\n' --dev /dev true)"
+              # Outside an enrolled session the wrapper passes every
+              # call through unchanged.
+              test "$(PATH="''${wrapper%/*}:$PWD/recorder" "$wrapper" --dev /dev true < /dev/null)" \
+                = "$(printf '%s\n' --dev /dev true)"
               if wrap /etc/passwd --dev /dev true; then
                 echo "the wrapper bound a path outside /dev"; exit 1
               fi
@@ -801,7 +803,7 @@
               jq -s -e '.[1].result.content[0].text | fromjson | .modules | map({(.name): .status}) | add
                 == {agent: "enabled (base)", devices: "available", forge: "available", git: "available", github: "available", nix: "declined", search: "enabled"}' mcp.jsonl
               jq -s -e '.[2].result.content[0].text | test("declined nix .*no store here")' mcp.jsonl
-              jq -s -e '.[3].result.content[0].text | fromjson | .commands == ["fd"]' mcp.jsonl
+              jq -s -e '.[3].result.content[0].text | fromjson | .allowWrite == ["/build/search-index"]' mcp.jsonl
 
               # The plugin starts that server with both tools pinned.
               manifest=${self.packages.${system}.agent-sandbox-plugin}/.claude-plugin/plugin.json
@@ -827,7 +829,7 @@
               settings2=repo2/.claude/settings.local.json
               jq -e --arg s "$sock" '.sandbox.network.allowUnixSockets | index($s)' "$settings2"
               jq -e --arg s "$sock" '.env.AGENT_SANDBOX_UNIX_SOCKETS | split("\n") | index($s)' "$settings2"
-              stub=$(PATH=$(jq -r .env.PATH "$settings2") command -v greet)
+              stub=${sandboxProfile}/greet
               rc=0
               "$stub" 2> stub.err || rc=$?
               test "$rc" = 255
@@ -1009,6 +1011,10 @@
               opencodePluginDependencies =
                 agentsConfiguration.config.home.activation.opencodePluginDependencies.data;
               agentSandboxConfig = "${agentsConfiguration.config.home-files}/.config/agent-sandbox";
+              # The profile of the configuration, first on PATH as on
+              # a host: sandboxed commands run with the PATH of the
+              # agent that starts them.
+              profile = "${agentsConfiguration.config.home.path}/bin";
             }
             ''
               # Codex's native backend runs its commands under
@@ -1024,6 +1030,7 @@
               echo "agent-sandbox-agents: running at Landlock ABI $abi"
 
               test "$TMPDIR" = /build
+              export PATH="$profile:$PATH"
               export HOME=/build/home XDG_RUNTIME_DIR=/build/run
               export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share
               export XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
@@ -1156,10 +1163,9 @@
               claude_probe bus claude-network-probe.py claude-network-passed
 
               # The github module names a global git config that makes gh
-              # the credential helper for github.com: the git of the
-              # sandbox asks gh, here a stand-in ahead of the module's gh
-              # that answers with a fixed token.
-              sandboxPath=$(jq -r .env.PATH "$TMPDIR/repo-bus/.claude/settings.local.json")
+              # the credential helper for github.com: git asks gh, here
+              # a stand-in ahead of the profile's gh that answers with a
+              # fixed token.
               gitconfig=$(jq -r .env.GIT_CONFIG_GLOBAL "$TMPDIR/repo-bus/.claude/settings.local.json")
               test -f "$gitconfig"
               mkdir -p "$TMPDIR/fake-gh"
@@ -1171,7 +1177,7 @@
               GH
               chmod +x "$TMPDIR/fake-gh/gh"
               creds=$(printf 'protocol=https\nhost=github.com\n\n' \
-                | env PATH="$TMPDIR/fake-gh:$sandboxPath" GIT_CONFIG_GLOBAL="$gitconfig" GIT_TERMINAL_PROMPT=0 \
+                | env PATH="$TMPDIR/fake-gh:$PATH" GIT_CONFIG_GLOBAL="$gitconfig" GIT_TERMINAL_PROMPT=0 \
                   git credential fill)
               grep -qx 'password=probe-token' <<<"$creds" || { echo "git did not ask gh: $creds"; exit 1; }
 

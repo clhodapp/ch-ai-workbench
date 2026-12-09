@@ -288,16 +288,13 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       (lib.optionalAttrs (options.ch-ai-workbench ? agent-sandbox) {
-        # What OpenCode itself needs inside a checkout's sandbox: its
-        # package, the directories of OpenCode (sessions, logs, plugins and the
-        # config `opencode mcp add` writes), the model catalog and the
-        # plugin registry, the providers' APIs, and the store, where the
-        # declared settings, its skills and AGENTS.md are.
+        # What OpenCode needs inside a checkout's sandbox: the
+        # directories of OpenCode (sessions, logs, plugins and the config
+        # `opencode mcp add` writes), the model catalog and the plugin
+        # registry, and the providers' APIs.
         ch-ai-workbench.agent-sandbox = lib.mkIf config.ch-ai-workbench.agent-sandbox.enable {
           modules.opencode = {
-            description = "OpenCode itself: its package, its directories, models.dev and the providers' APIs";
-            toolset = [ cfg.package ];
-            readStore = true;
+            description = "OpenCode itself: its directories, models.dev and the providers' APIs";
             allowWrite = [
               "${config.xdg.configHome}/opencode"
               "${config.xdg.dataHome}/opencode"

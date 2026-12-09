@@ -98,9 +98,6 @@ def describe(registry: dict[str, Any], name: str, state: dict[str, Any] | None =
         "description": part.get("description") or "",
         "requires": part.get("requires") or [],
         "base": name in (registry.get("baseModules") or []),
-        "unmasksStore": not part.get("masked", True),
-        "packages": part.get("packages"),
-        "commands": part.get("commands"),
     }
     for key in _GRANTS:
         if part.get(key) is not None:
@@ -138,7 +135,6 @@ def overview(registry: dict[str, Any], state: dict[str, Any] | None) -> list[dic
             "name": name,
             "description": part.get("description") or "",
             "requires": part.get("requires") or [],
-            "unmasksStore": not part.get("masked", True),
         }
         if state is not None:
             row["status"] = module_status(name, state)
@@ -151,15 +147,6 @@ def describe_text(info: dict[str, Any]) -> str:
     lines = [f"{info['name']}: {info['description']}" if info["description"] else info["name"]]
     if info.get("status"):
         lines.append(f"Status in this checkout: {info['status']}")
-    if info["commands"]:
-        lines.append("Commands put on PATH: " + ", ".join(info["commands"]))
-    if info["packages"]:
-        lines.append("From packages: " + ", ".join(info["packages"]))
-    if info["unmasksStore"]:
-        lines.append(
-            "Unmasks the whole Nix store: every installed program becomes readable "
-            "and runnable inside the sandbox, for every module of the checkout."
-        )
     if info.get("allowedDomains"):
         lines.append("Network domains reachable: " + ", ".join(info["allowedDomains"]))
     if info.get("deniedDomains"):

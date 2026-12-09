@@ -2,10 +2,9 @@
 """The agent tools: an MCP server on stdio, started by Claude Code from
 the skills-dir plugin.
 
-A sandboxed agent cannot inspect or change the sandbox it runs in from Bash: in
-a masked enrollment the registry and parts are unreadable, the settings
-and sidecar files are write-guarded, and the consent spool is outside
-the write scope. Claude Code starts MCP servers outside the Bash
+A sandboxed agent cannot change the sandbox it runs in from Bash: the
+settings and sidecar files are write-guarded, and the consent spool is
+outside the write scope. Claude Code starts MCP servers outside the Bash
 sandbox, so these tools can read the registry, prompt the user, and
 apply the user's answer. The agent asks; only the user's answer changes
 the checkout.
@@ -103,10 +102,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "describe-module",
         "description": (
-            "Show what a sandbox module would allow: the commands and packages it puts on PATH, "
-            "network domains, unix sockets, device nodes, writable and readable paths, commands it runs "
-            "outside the sandbox, environment, whether it unmasks the Nix store, and the modules "
-            "enabling it would also enable. Also its status in this checkout."
+            "Show what a sandbox module would allow: network domains, unix sockets, device nodes, "
+            "writable and readable paths, commands it runs outside the sandbox, environment, and the "
+            "modules enabling it would also enable. Also its status in this checkout."
         ),
         "inputSchema": {"type": "object", "properties": {"module": _MODULE_ARG}, "required": ["module"]},
         "annotations": {"readOnlyHint": True},

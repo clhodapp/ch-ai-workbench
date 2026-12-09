@@ -9,7 +9,7 @@
 # enroll time, because no evaluation here knows which combinations
 # checkouts will choose. HM never touches checkouts: freshness converges
 # at point of use (the SessionStart hook heals staleness in the session
-# it fires in; an unhealed checkout runs its consistent old closure). No
+# it fires in; an unhealed checkout keeps its previous fragment). No
 # enumeration of enrollments exists anywhere, so nothing breaks when
 # folders move.
 #
@@ -27,9 +27,6 @@
 #
 # Design facts this module encodes (spike-verified 2026-08-22):
 #
-# - The store mask is mount-level: `denyRead ["/nix/store"]` plus exact
-#   per-path `allowRead` from the composed closure makes everything else
-#   in the store nonexistent inside sandboxed Bash.
 # - `failIfUnavailable = true` is mandatory: without it, sandbox *init*
 #   failure silently disables sandboxing for the whole session
 #   (fail-open); `allowUnsandboxedCommands = false` does not cover init
@@ -39,22 +36,24 @@
 #   composition past a conservative 100KB, and each part's build fails
 #   if the part alone is past it.
 # - The Bash tool follows $SHELL (documented: tools-reference sources
-#   rc files "depending on your shell", snapshot at session start), and
-#   a login shell resolves through profile-farm store paths whose
-#   closure is everything installed, so every enrollment pins env.SHELL
-#   to the base part's bash via the documented env mechanism. Claude
-#   Code takes $SHELL only when its file name is bash or zsh, so every
-#   shell pinned there is named one of those.
-# - The sandbox helper re-enters the claude-code package inside the
-#   sandbox; masked enrollments therefore need that package's closure
-#   readable (`claudePackage`, in the base part).
-# - env.PATH must carry the bubblewrap and socat directories or the
-#   sandbox runtime cannot construct sandboxes at all.
+#   rc files "depending on your shell", snapshot at session start), so
+#   every enrollment pins env.SHELL, through the documented env
+#   mechanism, to the base part's non-interactive bash or to the socket
+#   shell that enforces the unix-socket allowlist. Claude Code takes
+#   $SHELL only when its file name is bash or zsh, so every shell
+#   pinned there is named one of those.
+#
+# Fragments set no PATH: sandboxed commands run with the PATH the Claude
+# Code process has, the user's profile, plus what the direnv hook of the
+# claude-code module loads. The sandbox runtime finds bubblewrap and
+# socat there, so this module installs runtime.sandboxTools into the
+# profile, together with the wrappers that act only inside an enrolled
+# session and exec the real tool everywhere else: ssh, gh (with
+# githubKeyring), bwrap, and a stub per trusted executable.
 #
 # Trusted executables run outside the sandbox as socket-activated
-# systemd user services; a granting module puts a stub on PATH and the
-# socket in the allowlist (docs/development/agent-sandbox.md,
-# "Trusted executables").
+# systemd user services; a granting module puts the socket in the
+# allowlist (docs/development/agent-sandbox.md, "Trusted executables").
 #
 # This layer's packages (the CLI, its plugin, the Landlock shim, the
 # trusted-exec stub and service) reach
@@ -88,6 +87,10 @@ let
   udevMonitorBridge = pkgs.ch-ai-workbench.udev-monitor-bridge;
   udevMonitorSocket = "${config.xdg.stateHome}/agent-sandbox/udev-monitor.sock";
   githubKeyringEnabled = lib.any (module: module.githubKeyring) (lib.attrValues cfg.modules);
+  # The variable a module with githubKeyring sets in the fragment env;
+  # the gh wrapper asks the broker for a token only where it is set.
+  githubKeyringEnvVar = "AGENT_SANDBOX_GITHUB_KEYRING";
+  ghPackage = if config.programs.gh.enable then config.programs.gh.package else pkgs.gh;
   githubTokenProgram = pkgs.writeShellScript "agent-sandbox-github-token" ''
     # The broker must not forward caller-controlled gh options or commands.
     if [ "$#" -ne 0 ]; then
@@ -97,13 +100,12 @@ let
     if [ -z "''${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ]; then
       export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     fi
-    exec ${lib.getExe pkgs.gh} auth token --hostname github.com
+    exec ${lib.getExe ghPackage} auth token --hostname github.com
   '';
   # The global git config of a module with githubKeyring, which the
   # module names in GIT_CONFIG_GLOBAL. It includes the user's global git
   # config and makes gh the credential helper for github.com, so git over
-  # HTTPS authenticates with the token the broker gives gh. The file is
-  # in the module's farm, so the sandbox can read it.
+  # HTTPS authenticates with the token the broker gives gh.
   githubGitConfig = pkgs.writeTextDir "share/agent-sandbox/github-gitconfig" ''
     [include]
     	path = ${config.home.homeDirectory}/.gitconfig
@@ -116,12 +118,12 @@ let
     	helper = !gh auth git-credential
   '';
   githubGitConfigFile = "${githubGitConfig}/share/agent-sandbox/github-gitconfig";
+  # The gh in the profile. Where the session's fragment sets
+  # githubKeyringEnvVar it takes the token from the broker; everywhere
+  # else it runs gh unchanged. The variable selects the route, and the
+  # socket grant decides whether the broker answers.
   githubCli = pkgs.writeShellScriptBin "gh" ''
-    # This executable is the enrolled module's gh. Resumed Codex commands
-    # can lose shell markers; credential routing must not silently fall
-    # back to an inaccessible host keyring when that happens. The socket
-    # boundary, rather than an environment flag, authorizes broker access.
-    if [ -z "''${GH_TOKEN:-}''${GITHUB_TOKEN:-}" ]; then
+    if [ "''${${githubKeyringEnvVar}:-}" = 1 ] && [ -z "''${GH_TOKEN:-}''${GITHUB_TOKEN:-}" ]; then
       case "''${1:-}" in
         --version|version|help|--help|completion) ;;
         *)
@@ -139,7 +141,7 @@ let
           ;;
       esac
     fi
-    exec ${lib.getExe pkgs.gh} "$@"
+    exec ${lib.getExe ghPackage} "$@"
   '';
 
   # An `ssh` that redirects config to the checkout's owned creds copy.
@@ -150,8 +152,8 @@ let
   # beside the sidecar (.agent-sandbox/binding.json).
   # This wrapper points ssh at it with -F, then passes through every
   # argument the sandbox's injected GIT_SSH_COMMAND supplies (the CONNECT
-  # ProxyCommand included): git invokes `ssh` by bare name and PATH
-  # resolves it here.
+  # ProxyCommand included): git invokes `ssh` by bare name, and the
+  # profile's ssh is this wrapper.
   #
   # Finding the enrolled root: prefer AGENT_SANDBOX_ROOT, which the
   # CLI writes into the checkout's settings env, the only channel that
@@ -322,15 +324,19 @@ let
   # wrapper; the CLI's composer writes it (DEVICES_ENV_VAR there).
   devicesEnvVar = "AGENT_SANDBOX_DEVICES";
 
-  # The `bwrap` that every enrollment's PATH finds ahead of the one in
-  # runtime.sandboxTools. Claude Code builds each sandbox with its
+  # The `bwrap` of the profile, which takes priority over the one in
+  # runtime.sandboxTools. Outside an enrolled session (no
+  # AGENT_SANDBOX_ROOT and no device list in the environment) it execs
+  # the real bwrap unchanged. Claude Code builds each sandbox with its
   # filesystem binds first and `--dev /dev` after them. That mounts a
   # fresh /dev holding only null, zero, random, tty and a few others over
   # anything bound there. Claude Code binds allowRead and allowWrite
   # paths without device access, too. A device node therefore enters the
   # sandbox through this wrapper. It inserts `--dev-bind-try NODE NODE`
   # for every node of the composed device list right after the first
-  # `--dev /dev`, then execs the next bwrap on PATH. A call without
+  # `--dev /dev`, then execs the real bwrap: the next one on PATH, or
+  # the bubblewrap package when the wrapper shadows the profile's copy.
+  # A call without
   # `--dev /dev` (Claude Code's version and feature probes) reaches that
   # bwrap unchanged.
   #
@@ -378,8 +384,10 @@ let
       fi
     done
     if [ -z "$real" ]; then
-      echo "agent-sandbox: no bwrap on PATH after the device wrapper" >&2
-      exit 127
+      real=${lib.getExe' pkgs.bubblewrap "bwrap"}
+    fi
+    if [ -z "''${AGENT_SANDBOX_ROOT:-}''${${devicesEnvVar}:-}" ]; then
+      exec "$real" "$@"
     fi
     builds=false
     for argument in "$@"; do
@@ -451,101 +459,35 @@ let
     exec "$real" "''${args[@]}"
   '';
 
-  # The floor of every enrollment: the base farm (basic tools and the CLI
-  # itself, so a sandboxed agent can run `agent-sandbox status`),
-  # the ssh wrapper, the shells, and what the sandbox runtime needs.
-  #
-  # Parts reference farms by exact store path: every enrolled checkout
-  # runs one consistent closure generation (the new one after a sync,
-  # the previous one until then, kept alive by the prior HM generation).
-  # Stable-path indirection here would desynchronize rules and farms in
-  # live sessions at switch.
-  baseFarm = pkgs.buildEnv {
-    name = "agent-sandbox-base";
-    paths = cfg.runtime.basePackages ++ [ cfg.package ];
-  };
-
-  basePart =
-    pkgs.runCommand "agent-sandbox-part-base.json"
-      {
-        nativeBuildInputs = [ pkgs.python3 ];
-        closureFile = pkgs.writeClosure (
-          [
-            baseFarm
-            sshWrapper
-            socketShellPackage
-            nativeSocketBoundary
-            devicesBwrap
-            cfg.runtime.claudePackage
-            cfg.runtime.shellPackage
-            pkgs.util-linux
-          ]
-          ++ cfg.runtime.sandboxTools
-        );
-        passAsFile = [ "spec" ];
-        spec = builtins.toJSON {
-          # The ssh wrapper's bin goes first so its `ssh` is found ahead of
-          # any farm's openssh: an ordinary PATH precedence, not a buildEnv
-          # override; a user who puts a different ssh first on PATH knows
-          # what they are doing.
-          pathFirst = [ "${sshWrapper}/bin" ];
-          # The device wrapper's bin goes ahead of the sandbox tools, so
-          # Claude Code's lookup of `bwrap` finds the wrapper, and the
-          # wrapper finds the real bwrap after itself.
-          pathLast = [
-            "${baseFarm}/bin"
-            "${devicesBwrap}/bin"
-          ]
-          ++ map (p: "${p}/bin") cfg.runtime.sandboxTools;
-          shell = runtimeShell;
-          socketShell = "${socketShell}";
-          # For agents that run whole inside the sandbox: the setsid that
-          # gives the agent its pseudo-terminal as controlling terminal,
-          # and the bwrap sandbox-runtime builds sandboxes with, which
-          # binds the composed devices.
-          setsid = "${pkgs.util-linux}/bin/setsid";
-          bwrap = "${devicesBwrap}/bin/bwrap";
-          nativeBwrap = "${nativeTmpBwrap}";
-          nativeTmpRoot = "${config.xdg.stateHome}/agent-sandbox/tmp";
-          cli = lib.getExe cfg.package;
-          configMerger = lib.getExe (workbenchPackage "agent-config");
-          landlock = "${nativeSocketBoundary}";
-        };
-      }
-      ''
-        python3 - "$specPath" "$closureFile" > "$out" <<'EOF'
-        import json, sys
-
-        part = json.load(open(sys.argv[1]))
-        part["closure"] = sorted(
-            line for line in open(sys.argv[2]).read().splitlines() if line
-        )
-        print(json.dumps(part, indent=2))
-        EOF
-      '';
+  # What every enrollment gets whatever modules it chooses: the shells
+  # and the helpers the CLI runs agents with.
+  basePart = pkgs.writeText "agent-sandbox-part-base.json" (
+    builtins.toJSON {
+      shell = runtimeShell;
+      socketShell = "${socketShell}";
+      # For agents that run whole inside the sandbox: the setsid that
+      # gives the agent its pseudo-terminal as controlling terminal,
+      # and the bwrap sandbox-runtime builds sandboxes with, which
+      # binds the composed devices.
+      setsid = "${pkgs.util-linux}/bin/setsid";
+      bwrap = "${devicesBwrap}/bin/bwrap";
+      nativeBwrap = "${nativeTmpBwrap}";
+      nativeTmpRoot = "${config.xdg.stateHome}/agent-sandbox/tmp";
+      cli = lib.getExe cfg.package;
+      configMerger = lib.getExe (workbenchPackage "agent-config");
+      landlock = "${nativeSocketBoundary}";
+    }
+  );
 
   modulePart =
     name: module:
     let
-      # A granted trusted executable puts its stub on PATH and its socket
-      # in the allowlist. The socket is what the grant consists of: any
-      # program inside the sandbox that can connect to it can speak the
-      # protocol, with or without the stub.
+      # A granted trusted executable puts its socket in the allowlist.
+      # The socket is what the grant consists of: any program inside the
+      # sandbox that can connect to it can speak the protocol, with or
+      # without the stub in the profile.
       trustedNames = module.trustedExecutables ++ lib.optional module.githubKeyring githubTokenName;
       trusted = lib.genAttrs trustedNames (te: cfg.trustedExecutables.${te});
-      stubs = lib.mapAttrsToList trustedStub trusted;
-      farm = pkgs.buildEnv {
-        name = "agent-sandbox-module-${name}";
-        paths =
-          module.toolset
-          ++ lib.optional module.udevMonitor udevMonitorBridge
-          ++ lib.optionals module.githubKeyring [
-            (lib.hiPrio githubCli)
-            githubGitConfig
-          ]
-          ++ stubs;
-      };
-      hasFarm = module.toolset != [ ] || module.udevMonitor || stubs != [ ];
       # allowNix grants the daemon socket and the client-side fetcher
       # cache: nix (the client, inside the sandbox) writes
       # $XDG_CACHE_HOME/nix even though the daemon builds outside it, and
@@ -569,12 +511,6 @@ let
           devices
           allowGit
           ;
-        masked = !(module.allowNix || module.readStore);
-        # What the module puts on PATH, for the people and agents that
-        # read a module before enabling it (`agent-sandbox show`,
-        # the agent tools); the builder adds the farm's command names.
-        packages = map (p: p.name) module.toolset;
-        path = lib.optional hasFarm "${farm}/bin";
         allowWrite = withAuto module.allowWrite (
           lib.optional module.allowNix "${config.xdg.cacheHome}/nix"
         );
@@ -606,6 +542,7 @@ let
           }
           // lib.optionalAttrs module.githubKeyring {
             GIT_CONFIG_GLOBAL = githubGitConfigFile;
+            ${githubKeyringEnvVar} = "1";
           };
         settings = module.extraSettings;
       };
@@ -613,34 +550,23 @@ let
     pkgs.runCommand "agent-sandbox-part-${name}.json"
       {
         nativeBuildInputs = [ pkgs.python3 ];
-        closureFile = if hasFarm then pkgs.writeClosure [ farm ] else pkgs.writeText "empty" "";
-        farmBin = if hasFarm then "${farm}/bin" else "";
         passAsFile = [ "spec" ];
         inherit spec;
       }
       ''
-        python3 - "$specPath" "$closureFile" "$farmBin" > "$out" <<'EOF'
-        import json, os, sys
+        python3 - "$specPath" > "$out" <<'EOF'
+        import json, sys
 
         part = json.load(open(sys.argv[1]))
-        part["closure"] = sorted(
-            line for line in open(sys.argv[2]).read().splitlines() if line
-        )
-        # Dot entries are wrapper internals (.gh-wrapped), not commands
-        # anyone types.
-        farm_bin = sys.argv[3]
-        part["commands"] = sorted(
-            entry for entry in (os.listdir(farm_bin) if os.path.isdir(farm_bin) else [])
-            if not entry.startswith(".")
-        )
 
         # extraSettings and extraEnv transport keys the composer does NOT
         # generate. The generated keys carry the module's guarantees (the
-        # fail-closed posture, the mask, the farm PATH and SHELL, the
-        # checkout root, the socket allowlist, the device list) and may
-        # not be overridden through the escape hatch. Wanting a different
-        # value for one of these is a module-option request, not a
-        # passthrough.
+        # fail-closed posture, SHELL, the checkout root, the socket
+        # allowlist, the device list) and may not be overridden through
+        # the escape hatch. PATH stays as the Claude Code process has it:
+        # a fragment PATH would replace the profile and the direnv layer
+        # for the whole session. Wanting a different value for one of
+        # these is a module-option request, not a passthrough.
         OWNED = [
             ("settings", ["sandbox", "enabled"]),
             ("settings", ["sandbox", "failIfUnavailable"]),
@@ -678,7 +604,7 @@ let
             sys.exit(
                 f"module {part['name']} is {len(out)} bytes (> {limit}) on its "
                 "own: the sandbox rules are passed through the exec environment "
-                "and hit E2BIG around 128KB; trim its toolset"
+                "and hit E2BIG around 128KB; trim its grants"
             )
         print(out)
         EOF
@@ -962,38 +888,13 @@ let
           one. For example, a `github` module can require `git`.
         '';
       };
-      toolset = lib.mkOption {
-        type = lib.types.listOf lib.types.package;
-        default = [ ];
-        description = ''
-          Packages this module puts on PATH. Their closure joins the
-          composed executable world. The runtime's base packages (bash,
-          coreutils, cacert and the rest of runtime.basePackages) are in
-          every enrollment and need no module.
-        '';
-      };
       allowNix = lib.mkOption {
         type = lib.types.bool;
         default = false;
         description = ''
-          Full-nix posture: leave the store unmasked so `nix` works. A
-          checkout that chooses this module loses the closure
-          restriction for all its modules, because an unmasked store
-          makes every installed tool reachable. PATH still comes from
-          the farms, so the module must list `nix` in its toolset.
-        '';
-      };
-      readStore = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          Leave the store readable without the daemon socket and the
-          nix cache that `allowNix` grants. A checkout that chooses this
-          module loses the closure restriction for all its modules, as
-          with `allowNix`. The modules of agents that run whole inside
-          the sandbox set it: such an agent reads its skills and
-          instructions through home-manager links into the store, which
-          no module's closure can list.
+          Let `nix` work inside the sandbox: grant the nix daemon socket
+          and the client-side cache, $XDG_CACHE_HOME/nix, which nix
+          writes even though the daemon builds outside the sandbox.
         '';
       };
       extraAllowRead = lib.mkOption {
@@ -1056,8 +957,8 @@ let
         default = null;
         description = ''
           Commands that run OUTSIDE the sandbox entirely. Each entry is
-          a hole in every enrollment that chooses this module; prefer
-          widening the toolset instead.
+          a hole in every enrollment that chooses this module, so grant
+          what the command needs inside the sandbox where that works.
         '';
       };
       allowUnixSockets = lib.mkOption {
@@ -1092,7 +993,7 @@ let
           needs its render nodes (/dev/dri/renderD*), and ROCm also needs
           /dev/kfd. Each matching character or block device is bound with
           device access at the same path inside the sandbox, by the bwrap
-          wrapper every enrollment's PATH finds first. A match that is a
+          wrapper this module installs in the profile. A match that is a
           symlink binds the device it resolves to, at the path of that
           device. A udev `SYMLINK` rule therefore selects one USB device,
           which libusb opens at its /dev/bus/usb path. The globs are
@@ -1112,8 +1013,9 @@ let
         default = [ ];
         description = ''
           Names from `trustedExecutables` that a checkout choosing this
-          module may run. Each puts a stub of that name on PATH and the
-          executable's socket in the unix-socket allowlist. The program
+          module may run. Each puts the executable's socket in the
+          unix-socket allowlist; the stub of that name is in the
+          profile. The program
           runs outside Claude Code's sandbox with the access of the user,
           less what its `serviceConfig` takes away.
         '';
@@ -1149,8 +1051,8 @@ let
           loader of Claude Code validates the keys. Lists union across modules; two
           chosen modules that set one scalar to different values make
           enrollment fail. Generated keys (the fail-closed posture, the
-          mask, env) may not be overridden here: the part's build fails
-          on collision.
+          filesystem and network rules, env) may not be overridden here:
+          the part's build fails on collision.
         '';
       };
     };
@@ -1179,16 +1081,6 @@ in
     # the spike showed each one's absence breaks sandboxed sessions
     # outright.
     runtime = {
-      claudePackage = lib.mkOption {
-        type = lib.types.package;
-        description = ''
-          The claude-code package this home-manager configuration
-          actually runs (no default: only the config wiring claude into
-          the profile knows it). Its closure is in every masked enrollment's allowRead:
-          the sandbox helper re-enters it inside the sandbox, and
-          without it every sandboxed command fails closed.
-        '';
-      };
       sandboxRuntimePackage = lib.mkOption {
         type = lib.types.nullOr lib.types.package;
         default = null;
@@ -1209,37 +1101,10 @@ in
         ];
         defaultText = lib.literalExpression "[ pkgs.bubblewrap pkgs.socat pkgs.ripgrep pkgs.which ]";
         description = ''
-          On every enrollment's PATH (and in its closure): the sandbox
-          runtime needs these to construct sandboxes at all.
-          sandbox-runtime (`srt`, which runs Codex and OpenCode) runs with
-          that PATH, uses ripgrep, and finds each of its tools with
-          `which`.
-        '';
-      };
-      basePackages = lib.mkOption {
-        type = lib.types.listOf lib.types.package;
-        default = [
-          pkgs.bashNonInteractive
-          pkgs.coreutils
-          pkgs.cacert
-          pkgs.diffutils
-          pkgs.findutils
-          pkgs.gawk
-          pkgs.gnugrep
-          pkgs.gnused
-          pkgs.jq
-          pkgs.ripgrep
-        ];
-        defaultText = lib.literalExpression "[ pkgs.bashNonInteractive pkgs.coreutils pkgs.cacert pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.jq pkgs.ripgrep ]";
-        description = ''
-          The floor of every enrollment: shell, the GNU basics
-          (coreutils, diff/cmp, find/xargs, awk, grep, sed), TLS
-          certificates, and the JSON and search tools agent sessions
-          reach for whatever modules a checkout chooses. On NixOS even
-          /bin/sh and /etc/ssl resolve into the store, so a farm without
-          shell, coreutils and cacert is not a Unix. The agent-sandbox
-          CLI is also in the base farm, so sandboxed agents can run
-          `agent-sandbox status`.
+          Installed into the profile: Claude Code's sandbox runtime finds
+          bwrap and socat on PATH and cannot construct sandboxes without
+          them. sandbox-runtime (`srt`, which runs Codex and OpenCode)
+          uses ripgrep and finds each of its tools with `which`.
         '';
       };
       shellPackage = lib.mkOption {
@@ -1247,10 +1112,10 @@ in
         default = pkgs.bashNonInteractive;
         defaultText = lib.literalExpression "pkgs.bashNonInteractive";
         description = ''
-          Pinned as env.SHELL in every enrollment: the Bash tool follows
-          $SHELL, and the sandbox shell must come from the composed
-          closure. Non-interactive bash keeps the session-start rc
-          snapshot free of login-shell config.
+          Pinned as env.SHELL in every enrollment without a unix-socket
+          allowlist (the socket shell execs it in the others): the Bash
+          tool follows $SHELL, and non-interactive bash keeps the
+          session-start rc snapshot free of login-shell config.
         '';
       };
       opensshPackage = lib.mkOption {
@@ -1290,18 +1155,15 @@ in
           git = {
             description = "git over https and ssh to GitHub";
             allowGit = true;
-            toolset = [ pkgs.git pkgs.openssh ];
             allowedDomains = [ "github.com" "*.github.com" ];
           };
           github = {
             requires = [ "git" ];
             githubKeyring = true;
-            toolset = [ pkgs.gh ];
             allowedDomains = [ "*.githubusercontent.com" ];
           };
           nix = {
             allowNix = true;
-            toolset = [ pkgs.nix ];
             allowedDomains = [ "*.nixos.org" ];
           };
         }
@@ -1344,8 +1206,9 @@ in
         with the access of the user, a superset of what Claude Code's
         sandbox allows, and `serviceConfig` locks it down. A sandbox module grants the executable by
         listing its name in the module's `trustedExecutables`. A checkout
-        choosing that module then gets a stub named `<name>` on PATH
-        and the socket in its unix-socket allowlist.
+        choosing that module then gets the socket in its unix-socket
+        allowlist. The stub named `<name>` that speaks to the socket is
+        installed in the profile.
 
         The caller supplies the arguments after `args`, stdin, the
         working directory when `workingDirectory` is null, and the
@@ -1466,8 +1329,8 @@ in
         user-owned copies under
         <checkout>/.agent-sandbox/creds/, so sandboxed tools
         can read them. Point tools at a copy with a module `extraEnv`
-        entry or a farm wrapper; the credentials dir path is knowable at
-        enroll time. Built-ins wire ssh and git below.
+        entry or a wrapper like the ssh one; the credentials dir path is
+        knowable at enroll time. Built-ins wire ssh and git below.
       '';
     };
 
@@ -1714,7 +1577,17 @@ in
       target = lib.mkDefault "ssh_config";
     };
 
-    home.packages = [ cfg.package ];
+    # The wrappers take priority over the ssh, gh and bwrap of other
+    # packages in the profile; each execs the real tool outside an
+    # enrolled session.
+    home.packages = [
+      cfg.package
+      (lib.hiPrio sshWrapper)
+      (lib.hiPrio devicesBwrap)
+    ]
+    ++ cfg.runtime.sandboxTools
+    ++ lib.optional githubKeyringEnabled (lib.hiPrio githubCli)
+    ++ lib.mapAttrsToList trustedStub cfg.trustedExecutables;
 
     # Every enrolled checkout holds an .agent-sandbox/ directory (the
     # binding, owned credential copies and job scratch). None of it is

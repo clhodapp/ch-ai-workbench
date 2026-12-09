@@ -23,9 +23,6 @@ from fixtures import BASE, WORK, write_registry
 
 AGENT_PART = {
     "description": "the agent itself",
-    "masked": True,
-    "closure": ["/nix/store/ccc-agent"],
-    "path": ["/nix/store/agent-farm/bin"],
     # setUp names a directory of the test here, which does not exist yet.
     "allowWrite": [],
     "allowedDomains": ["api.example.com"],
@@ -33,7 +30,6 @@ AGENT_PART = {
 
 SOCKETS_PART = {
     "description": "a socket",
-    "masked": True,
     "allowUnixSockets": ["/run/thing.sock"],
 }
 
@@ -104,9 +100,8 @@ class RunTest(unittest.TestCase):
         )
         settings = json.loads(Path(argv[2]).read_text())
         fs = settings["filesystem"]
-        self.assertEqual(fs["denyRead"], ["/nix/store"])
-        for path in ("/nix/store/aaa-hello", "/nix/store/bbb-base", "/nix/store/ccc-agent"):
-            self.assertIn(path, fs["allowRead"])
+        self.assertEqual(fs["denyRead"], [])
+        self.assertEqual(fs["allowRead"], ["/etc/work"])
         self.assertEqual(fs["allowWrite"][:2], [str(self.root), env["TMPDIR"]])
         self.assertIn(str(self.agent_state), fs["allowWrite"])
         # A granted directory that did not exist is created before the
@@ -122,7 +117,8 @@ class RunTest(unittest.TestCase):
         )
         self.assertEqual(settings["network"]["allowedDomains"], ["api.example.com"])
         self.assertEqual(settings["bwrapPath"], "/nix/store/bwrap-wrapper/bin/bwrap")
-        self.assertIn("/nix/store/agent-farm/bin", env["PATH"])
+        # The agent runs with the launcher's PATH.
+        self.assertEqual(env["PATH"], os.environ["PATH"])
         self.assertEqual(env["AGENT_SANDBOX_ROOT"], str(self.root))
         self.assertEqual(env["CODER_PATH"], "/nix/store/shim/bin/coder")
         self.assertTrue(Path(env["TMPDIR"]).is_dir())
@@ -170,8 +166,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(persisted["permissions"], policy["config"]["permissions"])
         self.assertEqual(persisted["shell_environment_policy"]["set"], {
             "SANDBOX_RUNTIME": "1", "AGENT_SANDBOX_ROOT": str(self.root),
-            "PATH": policy["path"],
         })
+        self.assertEqual(policy["path"], os.environ["PATH"])
         self.assertNotIn(str(Path(env["TMPDIR"]).parent), json.dumps(persisted))
 
     def test_codex_disk_scratch_keeps_runtime_control_path(self):
@@ -275,7 +271,7 @@ class RunTest(unittest.TestCase):
         # Changing the primary enrollment must eagerly propagate both
         # additions and removals without a separate worktree sync.
         parts = {"work": {**WORK, "allowGit": True}, "agent": self.agent_part,
-                 "internet": {"masked": True, "allowedDomains": ["*"]}}
+                 "internet": {"allowedDomains": ["*"]}}
         write_registry(self.config, parts, base=base, extra=extra)
         self.assertEqual(main(["add", "-C", str(self.root), "internet", "--quiet"]), 0)
         updated = tomllib.loads((linked / ".codex/config.toml").read_text())

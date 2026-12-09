@@ -199,9 +199,9 @@ is no project."
 A checkout enrolled in agent-sandbox (its sidecar
 `claude-queue--sandbox-sidecar' binds a profile other than the
 reserved empty profile \"none\") confines every Bash command at the
-OS level: the profile's closed toolset, filesystem, and network
-rules.  That is the confinement the deny floor otherwise stands in
-for, so dispatches rooted in such a checkout keep the shell and the
+OS level: the profile's filesystem, socket, and network rules.
+That is the confinement the deny floor otherwise stands in for,
+so dispatches rooted in such a checkout keep the shell and the
 network tools and can build, test, fetch, and land within the
 sandbox's walls.  Note that WebFetch and WebSearch run inside the
 CLI process, outside the Bash sandbox's network namespace: the

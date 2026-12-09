@@ -32,8 +32,7 @@ let
   # directory is home.profileDirectory). The emacs-integration module
   # registers it with each agent this home-manager configuration sets up. The profile path keeps
   # working across package updates, and unlike a bare name it does not
-  # depend on PATH: a checkout enrolled in agent-sandbox sets the
-  # Claude Code process's PATH to its sandbox farms. Defaults target the "emacs" server
+  # depend on the PATH an agent was started with. Defaults target the "emacs" server
   # the mcp-server bundle registers; explicit flags win, since the
   # bridge's argument parser is last-match.
   #

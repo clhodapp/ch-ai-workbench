@@ -304,8 +304,7 @@ let
   # A hook whose package this module installs is registered through the
   # home-manager profile's bin directory rather than by bare name. The
   # path is the same string in every generation, and it does not depend
-  # on PATH: a checkout enrolled in agent-sandbox sets the Claude
-  # Code process's PATH to its sandbox farms, which hooks inherit.
+  # on the PATH the Claude Code process was started with.
   hooksManifest = pkgs.writeText "claude-hooks-manifest.json" (
     builtins.toJSON {
       hooks = map (hook: {

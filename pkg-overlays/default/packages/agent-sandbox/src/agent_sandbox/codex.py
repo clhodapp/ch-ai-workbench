@@ -45,18 +45,16 @@ def refresh_runtime_command_environment(root: Path, config: dict[str, Any], base
     """Refresh a clone's command routing at the trusted sandbox boundary.
 
     Codex may retain a turn's old shell environment. The bwrap entry point
-    is invoked for each new command, so it can enforce the declared PATH
-    even for those sessions. This does not replace filesystem/network grants.
+    is invoked for each new command, so it can apply the declared command
+    environment and socket grants even for those sessions. This does not
+    replace filesystem/network grants.
     """
     from .run import runtime_dir
 
     command_env = config["shell_environment_policy"]["set"]
-    if "PATH" not in command_env:
-        return
     directory = runtime_dir()
     if not directory.exists():
         return
-    new_fs = _selected_profile(config)["filesystem"]
     for entry in directory.iterdir():
         policy_file = entry / "codex.json"
         if (not entry.name.startswith("run-") or entry.is_symlink()
@@ -72,18 +70,8 @@ def refresh_runtime_command_environment(root: Path, config: dict[str, Any], base
             owner = old_config.get("shell_environment_policy", {}).get("set", {}).get("AGENT_SANDBOX_ROOT")
             if owner != str(root):
                 return value
-            old_fs = _selected_profile(old_config)["filesystem"]
-            if old_fs.get("/nix/store") == "deny":
-                # Environment refresh must not outrun an immutable store mask.
-                if new_fs.get("/nix/store") != "deny" or any(
-                    access == "read" and path.startswith("/nix/store/")
-                    and old_fs.get(path) not in ("read", "write")
-                    for path, access in new_fs.items()
-                ):
-                    return value
             accepted = True
             updated = {**value, "command_env": dict(command_env),
-                       "path": command_env["PATH"],
                        "bwrap": base.get("nativeBwrap", value.get("bwrap")),
                        "landlock": base.get("landlock", value.get("landlock"))}
             # Native seccomp opens Unix sockets as a class; Landlock is
@@ -187,7 +175,7 @@ def sync_enrollment(root: Path, modules: list[str] | None, registry: dict[str, A
     git_write = any(part.get("allowGit", False) for part in resolve(registry, chosen).values())
     check_native_config(root, dict(os.environ))
     config = configuration(settings, root, scratch, git_write=git_write, project_root=project_root,
-                           command_path=fragment["env"]["PATH"], module_env=fragment["env"])
+                           module_env=fragment["env"])
     apply_project_config(project_root, config, base)
     refresh_runtime_command_environment(root, config, base)
     for linked in inherited:
@@ -243,7 +231,7 @@ def git_write_paths(root: Path, filesystem: dict[str, Any]) -> list[str]:
 
 def configuration(settings: dict[str, Any], root: Path, scratch: Path,
                   *, git_write: bool = False, project_root: Path | None = None,
-                  command_path: str | None = None, module_env: dict[str, str] | None = None) -> dict[str, Any]:
+                  module_env: dict[str, str] | None = None) -> dict[str, Any]:
     """Map srt-shaped grants to a native permission profile, refusing
     grants whose meaning Codex cannot preserve."""
     fs = settings["filesystem"]
@@ -301,8 +289,6 @@ def configuration(settings: dict[str, Any], root: Path, scratch: Path,
     for key in ("LD_PRELOAD", "AGENT_SANDBOX_UDEV_SOCKET"):
         if key in (module_env or {}):
             stable_env[key] = module_env[key]
-    if command_path is not None:
-        stable_env["PATH"] = command_path
     profile_id = permission_profile_id(project_root)
     return {
         "default_permissions": profile_id,
@@ -338,7 +324,7 @@ def prepare_native(settings: dict[str, Any], root: Path, scratch: Path,
     project_root = project_root or root
     check_native_config(project_root, env)
     config = configuration(settings, root, scratch, git_write=git_write, project_root=project_root,
-                           command_path=env["PATH"], module_env=module_env)
+                           module_env=module_env)
     # Resume and new-chat configuration must resolve the same enrollment as
     # launch. Persist before adding transient command-environment overrides.
     apply_project_config(project_root, config, base)
@@ -516,7 +502,7 @@ def policy_for_command(args: list[str], policy: dict[str, Any]) -> dict[str, Any
     if managed.get("target") != str(root / ".codex/config.toml") or env.get("AGENT_SANDBOX_ROOT") != str(root):
         raise ToolError("moved enrollment target does not match its guarded root")
     sockets = _selected_profile(config).get("network", {}).get("unix_sockets", {})
-    return {**policy, "command_env": dict(env), "path": env["PATH"],
+    return {**policy, "command_env": dict(env), "path": env.get("PATH", policy.get("path")),
             "sockets": sorted(p for p, access in sockets.items() if access == "allow")}
 
 

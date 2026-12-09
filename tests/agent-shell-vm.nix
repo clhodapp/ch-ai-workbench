@@ -65,7 +65,6 @@ pkgs.testers.runNixOSTest {
           emacs-integration.enable = true;
           agent-sandbox = {
             enable = true;
-            runtime.claudePackage = pkgs.hello;
             runtime.sandboxRuntimePackage = llmAgents.sandbox-runtime;
             modules.mock = {
               description = "the mock model API";

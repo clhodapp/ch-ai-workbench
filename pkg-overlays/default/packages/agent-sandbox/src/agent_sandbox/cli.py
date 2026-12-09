@@ -46,7 +46,7 @@ from .files import (
     write_text_atomic,
 )
 from .merge import adhoc_additions, merge
-from .registry import MaskedStore, load_part, load_registry
+from .registry import load_part, load_registry
 from .report import checkout_state, describe, describe_text, require_enrolled
 
 _SKIP_DIRS = {".git", "node_modules", ".direnv", ".cache", "result"}
@@ -183,15 +183,8 @@ def _status_line(root: Path) -> tuple[str, bool]:
         return (_legacy_message(root, sidecar["legacy_profile"]), True)
     modules = sidecar["modules"]
     applied = sidecar["applied"]
-    # From inside a masked-store sandbox the registry and parts (HM
-    # symlinks into /nix/store) are unreadable; the sidecar and settings
-    # still are, so enrollment and integrity remain reportable. Only
-    # freshness needs the parts.
-    stale: bool | None
     try:
         fragment = _fragment_for(root, modules)
-    except MaskedStore:
-        stale = None
     except ToolError as e:
         return (f"{root}: {_describe(modules)} DANGLING ({e})", True)
     else:
@@ -215,8 +208,6 @@ def _status_line(root: Path) -> tuple[str, bool]:
         )
     if clobbered:
         bits.append("CLOBBERED: applied keys missing from settings (sync restores)")
-    elif stale is None:
-        bits.append("applied (freshness unknown here: store masked, parts unreadable)")
     else:
         bits.append("STALE (sync to update)" if stale else "current")
     if adhoc:
@@ -379,11 +370,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
         owner = native_enrollment_root(root)
         if owner != root:
-            try:
-                native = any(agent.get("backend") == "codex"
-                             for agent in (load_registry().get("agents") or {}).values())
-            except MaskedStore:
-                native = False
+            native = any(agent.get("backend") == "codex"
+                         for agent in (load_registry().get("agents") or {}).values())
             if native:
                 line, attention = _status_line(owner)
                 print(f"{root}: Codex enrollment inherited from {owner}\n{line}")
@@ -500,8 +488,6 @@ def cmd_list(args: argparse.Namespace) -> int:
             notes.append("in every enrollment")
         if part.get("requires"):
             notes.append(f"requires {', '.join(part['requires'])}")
-        if not part.get("masked", True):
-            notes.append("unmasks the store")
         line = name + (f" ({'; '.join(notes)})" if notes else "")
         if part.get("description"):
             line += f": {part['description']}"
@@ -520,7 +506,7 @@ def creds_dir(root: Path) -> Path:
     """The checkout's credentials dir: user-owned (written unsandboxed),
     inside the sandbox's default read/write scope, git-excluded alongside
     the job scratch. Its absolute path is knowable at enroll time, so
-    fragment env / farm wrappers can name it literally."""
+    fragment env and wrappers can name it literally."""
     return root / CREDS_SUBDIR
 
 
@@ -536,10 +522,7 @@ def provision_creds(root: Path) -> list[str]:
     provisioner to fill with a delegated credential. Returns the target
     filenames written. Best-effort per entry; a missing source is
     skipped (nothing to copy)."""
-    try:
-        registry = load_registry()
-    except MaskedStore:
-        return []
+    registry = load_registry()
     creds = registry.get("credentials") or {}
     if not creds:
         return []
@@ -688,7 +671,10 @@ def cmd_codex_bwrap(args: argparse.Namespace) -> int:
     argv = bwrap_command(command, policy)
     # The device wrapper finds the real bwrap on PATH. Do not let it
     # rediscover this native wrapper and recurse back into itself.
-    os.execve(argv[0], argv, {**os.environ, "PATH": policy["path"], "AGENT_SANDBOX_NATIVE_BWRAP_ACTIVE": "1"})
+    env = {**os.environ, "AGENT_SANDBOX_NATIVE_BWRAP_ACTIVE": "1"}
+    if policy.get("path"):
+        env["PATH"] = policy["path"]
+    os.execve(argv[0], argv, env)
 
 
 def cmd_codex_temp_bwrap(args: argparse.Namespace) -> int:

@@ -19,9 +19,7 @@ from agent_sandbox import cli
 
 TOOLS = {
     "description": "more tools",
-    "masked": True,
-    "closure": ["/nix/store/ccc-tools"],
-    "path": ["/nix/store/tools-farm/bin"],
+    "extraAllowRead": ["/etc/tools"],
     "allowedDomains": ["example.org"],
 }
 
@@ -175,16 +173,16 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.enroll("work", "tools"), 0)
         settings = self.settings()
         self.assertEqual(self.sidecar()["modules"], ["tools", "work"])
-        self.assertIn("/nix/store/ccc-tools", settings["sandbox"]["filesystem"]["allowRead"])
-        self.assertIn("/nix/store/aaa-hello", settings["sandbox"]["filesystem"]["allowRead"])
+        self.assertIn("/etc/tools", settings["sandbox"]["filesystem"]["allowRead"])
+        self.assertIn("/etc/work", settings["sandbox"]["filesystem"]["allowRead"])
         self.assertEqual(settings["sandbox"]["network"]["allowedDomains"], ["example.org"])
 
     def test_enroll_with_no_modules_is_base_only(self):
         self.assertEqual(self.enroll(), 0)
         self.assertEqual(self.sidecar()["modules"], [])
-        self.assertEqual(
-            self.settings()["sandbox"]["filesystem"]["allowRead"], ["/nix/store/bbb-base"]
-        )
+        settings = self.settings()
+        self.assertNotIn("filesystem", settings["sandbox"])
+        self.assertNotIn("PATH", settings["env"])
 
     def test_enroll_root_env_and_status_current(self):
         # The root env is tool-owned (part of the applied fragment), so
@@ -295,7 +293,10 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.enroll("work"), 0)
         settings = self.settings()
         self.assertNotIn("network", settings["sandbox"])
-        self.assertEqual(settings["env"]["PATH"], WORK_FRAGMENT["env"]["PATH"])
+        # The PATH the profile applied belongs to the old fragment, so
+        # enrolling removes it.
+        self.assertNotIn("PATH", settings["env"])
+        self.assertEqual(settings["env"]["SHELL"], WORK_FRAGMENT["env"]["SHELL"])
         self.assertEqual(settings["permissions"], {"allow": ["x"]})
         self.assertEqual(self.sidecar()["modules"], ["work"])
 
@@ -355,10 +356,10 @@ class CliTest(unittest.TestCase):
 
     def test_status_reports_stale_after_part_change(self):
         self.enroll("work")
-        self.parts["work"].write_text(json.dumps({**WORK, "path": ["/nix/store/new-farm/bin"]}))
+        self.parts["work"].write_text(json.dumps({**WORK, "extraAllowRead": ["/etc/new"]}))
         self.assertEqual(self.run_cli("status", "-C", str(self.repo)), 2)
         self.assertEqual(self.run_cli("sync", "-C", str(self.repo), "--quiet"), 0)
-        self.assertIn("/nix/store/new-farm/bin", self.settings()["env"]["PATH"])
+        self.assertEqual(self.settings()["sandbox"]["filesystem"]["allowRead"], ["/etc/new"])
         self.assertEqual(self.run_cli("status", "-C", str(self.repo)), 0)
 
     def test_status_reports_dangling_when_a_module_disappears(self):
@@ -368,22 +369,6 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("DANGLING", out)
         self.assertIn("tools", out)
-
-    def test_status_degrades_inside_masked_store(self):
-        # Inside a masked-store sandbox the HM symlinks for the registry
-        # and parts dangle (targets in /nix/store are outside the
-        # allowRead closure). Status must still report the enrollment
-        # from the sidecar, with freshness unknown, and not claim a
-        # module is dangling.
-        self.enroll("work")
-        for p in (self.parts["work"], self.parts["base"], self.config / "registry.json"):
-            p.unlink()
-            p.symlink_to("/nix/store/masked-away")
-        rc, out = self.output_of("status", "-C", str(self.repo))
-        self.assertEqual(rc, 0)
-        self.assertIn("modules [work]", out)
-        self.assertIn("freshness unknown", out)
-        self.assertNotIn("DANGLING", out)
 
     def _git_init_repo(self):
         # The fixture's bare `.git` directory is enough for root discovery
@@ -453,7 +438,7 @@ class CliTest(unittest.TestCase):
 
     def test_hook_syncs_stale_checkout(self):
         self.enroll("work")
-        self.parts["work"].write_text(json.dumps({**WORK, "path": ["/nix/store/new-farm/bin"]}))
+        self.parts["work"].write_text(json.dumps({**WORK, "extraAllowRead": ["/etc/new"]}))
         cwd = os.getcwd()
         os.chdir(self.repo)
         try:
@@ -462,7 +447,7 @@ class CliTest(unittest.TestCase):
             os.chdir(cwd)
         self.assertEqual(rc, 0)
         self.assertIn("synced now", out)
-        self.assertIn("/nix/store/new-farm/bin", self.settings()["env"]["PATH"])
+        self.assertEqual(self.settings()["sandbox"]["filesystem"]["allowRead"], ["/etc/new"])
 
     def test_hook_reports_profile_era_binding_without_touching_it(self):
         old = {"env": {"PATH": "/old/bin"}}
@@ -489,7 +474,7 @@ class CliTest(unittest.TestCase):
             {
                 "work": WORK,
                 "tools": {**TOOLS, "requires": ["work"]},
-                "nix": {"masked": False, "description": "nix with the store unmasked"},
+                "nix": {"description": "the nix daemon"},
             },
             base_modules=["work"],
         )
@@ -498,7 +483,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             out.splitlines(),
             [
-                "nix (unmasks the store): nix with the store unmasked",
+                "nix: the nix daemon",
                 "tools (requires work): more tools",
                 "work (in every enrollment): the work tools",
             ],

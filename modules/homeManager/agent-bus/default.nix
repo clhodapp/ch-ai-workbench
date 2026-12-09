@@ -89,8 +89,7 @@ in
     }
     (lib.optionalAttrs (options ? ch-ai-workbench.agent-sandbox) {
       ch-ai-workbench.agent-sandbox.modules.agent-bus = {
-        description = "the agent bus: the agent-bus CLI and MCP server, and the daemon's socket";
-        toolset = [ cfg.package ];
+        description = "the agent bus: the daemon's socket, for the agent-bus CLI and MCP server";
         allowUnixSockets = [ cfg.socket ];
         extraEnv.AGENT_BUS_SOCKET = cfg.socket;
       };

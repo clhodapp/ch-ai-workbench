@@ -3,8 +3,8 @@
 one settings fragment.
 
 The home-manager module compiles every declared sandbox module into a
-*part* (a bin farm of the module's toolset, the closure of that farm, and the grants it
-declares) and the always-present runtime into the *base* part. Nix cannot
+*part* (the grants it declares) and the always-present runtime into the
+*base* part (the shells and helpers). Nix cannot
 know which combinations checkouts will choose, so the combination happens
 here, at enroll and sync time, by union:
 
@@ -13,11 +13,8 @@ here, at enroll and sync time, by union:
 - Every list grant (read and write paths, domains, excluded commands, unix
   sockets) is the union of the modules' lists. ``null`` in every module
   leaves the key out of the fragment; a list in any module puts it in.
-- The store stays masked only when every module is masked: one module
-  that needs ``nix`` unmasks it for the whole checkout.
-- ``PATH`` is the ssh wrapper, then the module farms in name order, then
-  the base farm and the sandbox runtime tools. Two modules that put the
-  same command on PATH resolve to the module whose name sorts first.
+- The fragment sets no ``PATH``: sandboxed commands run with the PATH of
+  the Claude Code process, the user's profile.
 - Environment variables and settings passthrough merge; two modules that
   set the same variable or settings scalar to different values are an
   error, reported at enroll time.
@@ -140,13 +137,8 @@ def compose(
 
     grants = {key: _union([p.get(key) for p in ordered]) for key in _LIST_GRANTS}
 
-    masked = all(p["masked"] for p in ordered)
     fs: dict[str, Any] = {}
-    if masked:
-        closure = _union([base["closure"], *(p.get("closure") or [] for p in ordered)])
-        fs["denyRead"] = ["/nix/store"]
-        fs["allowRead"] = sorted(closure or []) + (grants["extraAllowRead"] or [])
-    elif grants["extraAllowRead"] is not None:
+    if grants["extraAllowRead"] is not None:
         fs["allowRead"] = grants["extraAllowRead"]
     if grants["allowWrite"] is not None:
         fs["allowWrite"] = grants["allowWrite"]
@@ -165,11 +157,6 @@ def compose(
         allow_all = None
 
     env: dict[str, str] = {
-        "PATH": ":".join(
-            base["pathFirst"]
-            + [entry for p in ordered for entry in p.get("path") or []]
-            + base["pathLast"]
-        ),
         "SHELL": base["socketShell"] if narrows else base["shell"],
         DEVICES_ENV_VAR: "\n".join(grants["devices"] or []),
     }
@@ -224,6 +211,6 @@ def compose(
             f"the fragment for modules {', '.join(names) or '(base only)'} is "
             f"{size} bytes (> {FRAGMENT_LIMIT}): the sandbox rules are passed "
             "through the exec environment and hit E2BIG around 128KB; choose "
-            "fewer modules or trim their toolsets"
+            "fewer modules or trim their grants"
         )
     return fragment

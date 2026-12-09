@@ -22,29 +22,15 @@ from agent_sandbox.mcp import TOOLS, Server
 
 GIT = {
     "description": "git over ssh",
-    "masked": True,
-    "closure": ["/nix/store/ggg-git"],
-    "path": ["/nix/store/git-farm/bin"],
-    "packages": ["git-2.50.0"],
-    "commands": ["git", "ssh"],
     "allowedDomains": ["github.com"],
 }
 GITHUB = {
     "description": "the GitHub CLI",
     "requires": ["git"],
-    "masked": True,
-    "closure": ["/nix/store/hhh-gh"],
-    "path": ["/nix/store/gh-farm/bin"],
-    "packages": ["gh-2.80.0"],
-    "commands": ["gh"],
+    "allowedDomains": ["api.github.com"],
 }
 NIX = {
     "description": "nix builds",
-    "masked": False,
-    "closure": [],
-    "path": ["/nix/store/nix-farm/bin"],
-    "packages": ["nix-2.31.0"],
-    "commands": ["nix"],
     "allowUnixSockets": ["/nix/var/nix/daemon-socket/socket"],
 }
 
@@ -197,9 +183,8 @@ class ToolsTest(unittest.TestCase):
         self.cli("enroll", "work", "--quiet")
         self.cli("decline", "nix", "--reason", "too wide", "--quiet")
         _, out = self.cli("show", "github", "nix")
-        self.assertIn("Commands put on PATH: gh", out)
+        self.assertIn("Network domains reachable: api.github.com", out)
         self.assertIn("Enabling it also enables: git", out)
-        self.assertIn("Unmasks the whole Nix store", out)
         self.assertIn("Unix sockets reachable: /nix/var/nix/daemon-socket/socket", out)
         self.assertIn("Declined for this checkout at", out)
         self.assertIn("too wide", out)
@@ -208,11 +193,6 @@ class ToolsTest(unittest.TestCase):
         socket = "/home/u/.local/state/agent-sandbox/trusted/gh.sock"
         forge = {
             "description": "gh with the user's token",
-            "masked": True,
-            "closure": ["/nix/store/sss-stub"],
-            "path": ["/nix/store/forge-farm/bin"],
-            "packages": [],
-            "commands": ["gh"],
             "allowUnixSockets": [socket],
             "trustedExecutables": [
                 {
@@ -286,7 +266,8 @@ class ToolsTest(unittest.TestCase):
     def test_describe_module(self):
         self.cli("enroll", "work", "--quiet")
         value, _ = self.call(self.server(), "describe-module", module="github")
-        self.assertEqual(value["commands"], ["gh"])
+        self.assertEqual(value["allowedDomains"], ["api.github.com"])
+        self.assertNotIn("commands", value)
         self.assertEqual(value["alsoEnables"], ["git"])
         self.assertEqual(value["status"], "available")
         value, error = self.call(self.server(), "describe-module", module="nope")
@@ -338,8 +319,8 @@ class ToolsTest(unittest.TestCase):
         self.assertIn("/stop", value)
         self.assertEqual(self.sidecar()["modules"], ["github", "work"])
         settings = json.loads((self.repo / ".claude" / "settings.local.json").read_text())
-        self.assertIn("/nix/store/gh-farm/bin", settings["env"]["PATH"])
-        self.assertIn("/nix/store/git-farm/bin", settings["env"]["PATH"])
+        self.assertEqual(settings["sandbox"]["network"]["allowedDomains"], ["github.com", "api.github.com"])
+        self.assertNotIn("PATH", settings["env"])
 
         (call,) = self.consent_calls()
         argv = call["argv"]
@@ -347,7 +328,7 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--session") + 1], self.env["CLAUDE_CODE_SESSION_ID"])
         detail = argv[argv.index("--detail") + 1]
         self.assertIn("The agent's reason: open a PR", detail)
-        self.assertIn("Commands put on PATH: gh", detail)
+        self.assertIn("Network domains reachable: api.github.com", detail)
         self.assertIn("Enabling it also enables: git", detail)
         self.assertNotIn("--fallback", argv)  # this client cannot elicit
         self.assertEqual(call["stdin"]["tool_use_id"], "toolu_x")
@@ -393,7 +374,7 @@ class ToolsTest(unittest.TestCase):
         value, _ = self.call(self.server(elicit), "request-module", module="nix", reason="build")
         self.assertIn("declined nix", value)
         self.assertEqual(self.sidecar()["declined"]["nix"]["reason"], "use the CI")
-        self.assertIn("Unmasks the whole Nix store", asked[0]["message"])
+        self.assertIn("Unix sockets reachable: /nix/var/nix/daemon-socket/socket", asked[0]["message"])
         (call,) = self.consent_calls()
         self.assertEqual(call["argv"][call["argv"].index("--fallback") + 1], "elicit")
 

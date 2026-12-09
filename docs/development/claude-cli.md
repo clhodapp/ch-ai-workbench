@@ -166,7 +166,7 @@ on the command line:
   (`.agent-sandbox/binding.json`) that binds a profile other than
   the reserved empty `none`, shell and network are dropped from the
   deny floor before rendering, so the session keeps them under the
-  profile's OS-level confinement (closed toolset, filesystem,
+  profile's OS-level confinement (filesystem, sockets,
   network). Detection is the sidecar alone (absent, unreadable, or
   malformed all read as unenrolled), and the root is the outermost git
   checkout (`claude-queue--root`), so a dispatch from a linked worktree
