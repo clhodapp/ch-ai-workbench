@@ -265,9 +265,11 @@ let
   # its path is not in the allowlist, so Landlock applies to the command
   # only, after the relays have started. The outer layer is recognized
   # when its script is exactly `$0 -c '...'` with srt's '"'"' quoting,
-  # and runs the inner script directly. The inner layer is split at the
-  # `unset` line that ends srt's relay preamble. The preamble must start
-  # with the relay and must not eval anything. Any other script runs
+  # and runs the inner script directly. The inner layer is split after
+  # the first line that starts `unset _srt_since`, which ends srt's relay
+  # preamble and names only variables. The preamble must start with the
+  # relay, or with the `_srt_sock=` assignment that Claude Code 2.1.337
+  # puts before it, and must not eval anything. Any other script runs
   # whole under Landlock, so an unrecognized srt keeps the narrowing and
   # loses only the proxy.
   socketShell = "${socketShellPackage}/bin/bash";
@@ -305,13 +307,17 @@ let
             exec "$0" -c "''${inner//"$escape"/"'"}"
           fi
         fi
-        marker=$'\nunset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks\n'
-        if [[ $script == "{ socat TCP"* && $script == *"$marker"* ]]; then
-          relays=''${script%%"$marker"*}$marker
-          command=''${script#*"$marker"}
-          if [[ $relays != *eval* ]]; then
-            exec ${runtimeShell} -c "$relays"'"$@"' agent-sandbox-relays \
-              "''${narrow[@]}" ${runtimeShell} -c "$command"
+        unset_start=$'\nunset _srt_since '
+        if [[ ($script == "{ socat TCP"* || $script == "_srt_sock="*) && $script == *"$unset_start"* ]]; then
+          rest=''${script#*"$unset_start"}
+          if [[ $rest == *$'\n'* ]]; then
+            unset_names=''${rest%%$'\n'*}
+            relays=''${script%%"$unset_start"*}$unset_start$unset_names$'\n'
+            command=''${rest#*$'\n'}
+            if [[ $unset_names =~ ^[_a-z\ ]+$ && $relays != *eval* ]]; then
+              exec ${runtimeShell} -c "$relays"'"$@"' agent-sandbox-relays \
+                "''${narrow[@]}" ${runtimeShell} -c "$command"
+            fi
           fi
         fi
       fi
