@@ -271,62 +271,109 @@
         claude-consent = claudeConsent;
       };
 
+      # Home-manager configurations of `tester` that carry the editor,
+      # each declared, as a consumer declares it, in a caisson top
+      # with the editor inside it as the nemacs configuration `editor`.
+      # `configurations` maps the name of each to `modules`, its
+      # modules, and `editorModule`, a module of its editor.
+      editorHomeConfigurations =
+        configurations:
+        (lib.caisson.structural.mkTopConfiguration {
+          moduleImports = _modules: [ ];
+          configModule =
+            { lib, ... }:
+            {
+              caisson.home-manager.configurations = lib.mapAttrs (
+                _name: configuration:
+                lib.caisson.home-manager.mkConfiguration {
+                  ecosystemSrc = _dependencies: inputs.home-manager;
+                  configModule =
+                    { lib, ... }:
+                    {
+                      imports = configuration.modules;
+                      caisson.nemacs.configurations.editor = lib.caisson.nemacs.mkConfiguration {
+                        configModule = configuration.editorModule or { };
+                      };
+                    };
+                }
+              ) configurations;
+            };
+        }).homeConfigurations;
+
+      # The editor of a home-manager configuration from
+      # `editorHomeConfigurations`: the evaluated nemacs configuration
+      # `editor`, as the home-manager configuration exports it.
+      editorOf =
+        configuration:
+        (lib.findFirst
+          (
+            entry:
+            entry.manifest.outputs.profile.kind == "nemacs" && entry.manifest.outputs.profile.name == "editor"
+          )
+          (throw "the home-manager configuration exports no nemacs configuration `editor`")
+          configuration.config.caisson.exports.configurations
+        ).manifest.value.config;
+
+      editorConfigurations = editorHomeConfigurations {
+        workbench.modules = workbenchConfigurationModules;
+        selective.modules = selectiveConfigurationModules;
+      };
+      workbenchConfiguration = editorConfigurations.workbench;
+      selectiveConfiguration = editorConfigurations.selective;
+
       # A home-manager configuration of `tester` with every module
       # of this layer and the editor's Emacs module.
-      workbenchConfiguration = inputs.home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [
-          inputs.ch-emacs-config.modules.homeManager.emacs
-          self.modules.homeManager.emacs
-          self.modules.homeManager.gptel
-          self.modules.homeManager.claude
-          self.modules.homeManager.claude-code
-          self.modules.homeManager.agent-sandbox
-          self.modules.homeManager.codex
-          self.modules.homeManager.emacs-integration
-          # Without kinds, the microvm module adds nothing.
-          self.modules.homeManager.microvm
-          self.modules.homeManager.opencode
-          {
-            home.username = "tester";
-            home.homeDirectory = "/home/tester";
-            home.stateVersion = "25.05";
-            # The claude-code module contributes global git
-            # excludes; with git enabled the check evaluates
-            # that file too.
-            programs.git.enable = true;
-            ch-emacs-config.emacs.enable = true;
-            ch-ai-workbench.emacs.enable = true;
-            # Forces the gptel option types and the init append
-            # through evaluation and the byte compiler.
-            ch-ai-workbench.gptel = {
-              enable = true;
-              backend = "fireworks";
-              model = "accounts/fireworks/models/deepseek-v4-flash";
-            };
-            ch-ai-workbench.claude.enable = true;
-            # Stand-ins for the ACP adapters: the check reads the
-            # commands agent-shell gets, and runs neither.
-            ch-ai-workbench.claude-code = {
-              enable = true;
-              acpPackage = pkgs.writeShellScriptBin "claude-agent-acp" "exit 1";
-              settings.env.WORKBENCH_CHECK = "1";
-            };
-            ch-ai-workbench.agent-sandbox = sandboxModules;
-            ch-ai-workbench.codex = {
-              enable = true;
-              package = pkgs.codex;
-              acpPackage = pkgs.writeShellScriptBin "codex-acp" "exit 1";
-              settings.tui.notifications = true;
-            };
-            ch-ai-workbench.emacs-integration.enable = true;
-            ch-ai-workbench.opencode = {
-              enable = true;
-              package = pkgs.opencode;
-            };
-          }
-        ];
-      };
+      workbenchConfigurationModules = [
+        inputs.ch-emacs-config.modules.homeManager.emacs
+        self.modules.homeManager.emacs
+        self.modules.homeManager.gptel
+        self.modules.homeManager.claude
+        self.modules.homeManager.claude-code
+        self.modules.homeManager.agent-sandbox
+        self.modules.homeManager.codex
+        self.modules.homeManager.emacs-integration
+        # Without kinds, the microvm module adds nothing.
+        self.modules.homeManager.microvm
+        self.modules.homeManager.opencode
+        {
+          home.username = "tester";
+          home.homeDirectory = "/home/tester";
+          home.stateVersion = "25.05";
+          # The claude-code module contributes global git
+          # excludes; with git enabled the check evaluates
+          # that file too.
+          programs.git.enable = true;
+          ch-emacs-config.emacs.enable = true;
+          ch-ai-workbench.emacs.enable = true;
+          # Forces the gptel option types and the init append
+          # through evaluation and the byte compiler.
+          ch-ai-workbench.gptel = {
+            enable = true;
+            backend = "fireworks";
+            model = "accounts/fireworks/models/deepseek-v4-flash";
+          };
+          ch-ai-workbench.claude.enable = true;
+          # Stand-ins for the ACP adapters: the check reads the
+          # commands agent-shell gets, and runs neither.
+          ch-ai-workbench.claude-code = {
+            enable = true;
+            acpPackage = pkgs.writeShellScriptBin "claude-agent-acp" "exit 1";
+            settings.env.WORKBENCH_CHECK = "1";
+          };
+          ch-ai-workbench.agent-sandbox = sandboxModules;
+          ch-ai-workbench.codex = {
+            enable = true;
+            package = pkgs.codex;
+            acpPackage = pkgs.writeShellScriptBin "codex-acp" "exit 1";
+            settings.tui.notifications = true;
+          };
+          ch-ai-workbench.emacs-integration.enable = true;
+          ch-ai-workbench.opencode = {
+            enable = true;
+            package = pkgs.opencode;
+          };
+        }
+      ];
 
       # The activation entries that merge the declared settings into
       # the configuration files of the agents, rewritten from the
@@ -345,41 +392,50 @@
             "codexSettings"
           ];
 
-      agentShellInit = workbenchConfiguration.config.programs.nemacs.settings.bundles.agent-shell.init;
+      # The init emacs-integration adds to a bundle of the editor: the
+      # file the home-manager configuration writes, which the bundle
+      # loads at the end of its init.
+      bundleInitOf =
+        configuration: name:
+        let
+          file = "ch-ai-workbench/bundles/${name}.el";
+          init = (editorOf configuration).bundles.${name}.init;
+        in
+        assert lib.hasInfix "${configuration.config.xdg.configHome}/${file}" init;
+        configuration.config.xdg.configFile.${file}.text;
+
+      agentShellInit = bundleInitOf workbenchConfiguration "agent-shell";
 
       # A home-manager configuration that wires OpenCode into Emacs
       # and leaves Codex out, and that has no Claude Code at all.
-      selectiveConfiguration = inputs.home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [
-          inputs.ch-emacs-config.modules.homeManager.emacs
-          self.modules.homeManager.emacs
-          self.modules.homeManager.claude
-          self.modules.homeManager.codex
-          self.modules.homeManager.opencode
-          self.modules.homeManager.emacs-integration
-          {
-            home.username = "tester";
-            home.homeDirectory = "/home/tester";
-            home.stateVersion = "25.05";
-            ch-emacs-config.emacs.enable = true;
-            ch-ai-workbench.emacs.enable = true;
-            ch-ai-workbench.claude.enable = true;
-            ch-ai-workbench.codex = {
-              enable = true;
-              package = pkgs.codex;
-            };
-            ch-ai-workbench.opencode = {
-              enable = true;
-              package = pkgs.opencode;
-            };
-            ch-ai-workbench.emacs-integration = {
-              enable = true;
-              agents.codex.enable = false;
-            };
-          }
-        ];
-      };
+      selectiveConfigurationModules = [
+        inputs.ch-emacs-config.modules.homeManager.emacs
+        self.modules.homeManager.emacs
+        self.modules.homeManager.claude
+        self.modules.homeManager.codex
+        self.modules.homeManager.opencode
+        self.modules.homeManager.emacs-integration
+        {
+          home.username = "tester";
+          home.homeDirectory = "/home/tester";
+          home.stateVersion = "25.05";
+          ch-emacs-config.emacs.enable = true;
+          ch-ai-workbench.emacs.enable = true;
+          ch-ai-workbench.claude.enable = true;
+          ch-ai-workbench.codex = {
+            enable = true;
+            package = pkgs.codex;
+          };
+          ch-ai-workbench.opencode = {
+            enable = true;
+            package = pkgs.opencode;
+          };
+          ch-ai-workbench.emacs-integration = {
+            enable = true;
+            agents.codex.enable = false;
+          };
+        }
+      ];
 
       # A home-manager configuration whose Codex and OpenCode run
       # whole inside the sandbox of a checkout under the real srt, against a mock model API on
@@ -866,7 +922,9 @@
         emacs-integration-selective =
           let
             selective = selectiveConfiguration.config;
-            bundles = selective.programs.nemacs.settings.bundles;
+            bundles = lib.genAttrs [ "agent-shell" "claude-queue" ] (name: {
+              init = bundleInitOf selectiveConfiguration name;
+            });
           in
           assert selective.ch-ai-workbench.opencode.mcpServers ? emacs;
           assert selective.ch-ai-workbench.opencode.plugins ? workbench-consent;
@@ -1261,16 +1319,23 @@
             self
             llmAgents
             ;
-          inherit (inputs) home-manager;
-          homeModules = [
-            inputs.ch-emacs-config.modules.homeManager.emacs
-            self.modules.homeManager.emacs
-            self.modules.homeManager.claude
-            self.modules.homeManager.claude-code
-            self.modules.homeManager.agent-sandbox
-            self.modules.homeManager.emacs-integration
-            self.modules.homeManager.opencode
-          ];
+          homeConfigurationOf =
+            { home, editor }:
+            (editorHomeConfigurations {
+              alice = {
+                modules = [
+                  inputs.ch-emacs-config.modules.homeManager.emacs
+                  self.modules.homeManager.emacs
+                  self.modules.homeManager.claude
+                  self.modules.homeManager.claude-code
+                  self.modules.homeManager.agent-sandbox
+                  self.modules.homeManager.emacs-integration
+                  self.modules.homeManager.opencode
+                  home
+                ];
+                editorModule = editor;
+              };
+            }).alice;
         };
 
         github-keyring-vm = import "${self}/tests/github-keyring-vm.nix" {
