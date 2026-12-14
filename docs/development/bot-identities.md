@@ -193,9 +193,9 @@ which client it was.
 A downstream configuration that sets none of the new options must evaluate
 and sandbox as it does before the change. The code has to keep four rules.
 
-- **The new setting is optional.** `read_sidecar` in `files.py` reads the
+- **The new setting is optional.** `read_binding` in `files.py` reads the
   keys that it knows and ignores the rest, so a `binding.json` without a bot
-  identity setting reads as it does today. `write_sidecar` writes only
+  identity setting reads as it does today. `write_binding` writes only
   `modules`, `applied`, `expires` and `declined`, so it has to write the new
   setting too, or the next `add`, `drop` or `sync` erases it. The setting
   matters only to a checkout that chose a service module.
