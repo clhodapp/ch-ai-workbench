@@ -1968,7 +1968,9 @@
 
         # The agent-sandbox module gives the direnv hook one directory,
         # holding its ssh and bwrap wrappers and, with a module that
-        # sets githubKeyring, its gh wrapper.
+        # sets githubKeyring, its gh wrapper. Outside a session, each
+        # wrapper ahead of a development shell's tool runs that tool,
+        # and with no other copy on PATH it runs the packaged one.
         agent-sandbox-path-first =
           assert builtins.length sandboxPathFirst == 1;
           pkgs.runCommand "agent-sandbox-path-first" { } ''
@@ -1977,6 +1979,15 @@
               [ -x "$dir/$tool" ]
             done
             grep -q AGENT_SANDBOX_GITHUB_KEYRING "$dir/gh"
+
+            shell=$TMPDIR/shell/bin
+            mkdir -p "$shell"
+            for tool in ssh bwrap gh; do
+              printf '#!${pkgs.runtimeShell}\necho "shell %s $*"\n' "$tool" >"$shell/$tool"
+              chmod +x "$shell/$tool"
+              [ "$(PATH="$dir:$dir:$shell:$PATH" "$dir/$tool" --version)" = "shell $tool --version" ]
+            done
+            PATH="$dir:$PATH" "$dir/gh" --version | grep -q '^gh version'
             touch $out
           '';
 

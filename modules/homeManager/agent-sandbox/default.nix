@@ -135,10 +135,30 @@ let
     	helper = !gh auth git-credential
   '';
   githubGitConfigFile = "${githubGitConfig}/share/agent-sandbox/github-gitconfig";
+  # Bash that sets `real` to the first `name` on PATH that is not the
+  # wrapper running it, or to `fallback` when PATH has none: a wrapper
+  # hands off to the tool a development shell provides when there is
+  # one, and to the profile's otherwise. The direnv hook puts the
+  # wrappers ahead of both, and a copy of the same wrapper elsewhere on
+  # PATH is the same file, so the search skips it.
+  realOnPath = name: fallback: ''
+    real=
+    IFS=: read -ra dirs <<<"$PATH"
+    for dir in "''${dirs[@]}"; do
+      if [ -x "$dir/${name}" ] && ! [ "$dir/${name}" -ef "''${BASH_SOURCE[0]}" ]; then
+        real=$dir/${name}
+        break
+      fi
+    done
+    if [ -z "$real" ]; then
+      real=${fallback}
+    fi
+  '';
   # The gh in the profile. Where the session's fragment sets
   # githubKeyringEnvVar it takes the token from the broker; everywhere
   # else it runs gh unchanged. The variable selects the route, and the
-  # socket grant decides whether the broker answers.
+  # socket grant decides whether the broker answers. The gh it runs is
+  # the next one on PATH, so a development shell's gh gets the token.
   githubCli = pkgs.writeShellScriptBin "gh" ''
     if [ "''${${githubKeyringEnvVar}:-}" = 1 ] && [ -z "''${GH_TOKEN:-}''${GITHUB_TOKEN:-}" ]; then
       case "''${1:-}" in
@@ -158,7 +178,8 @@ let
           ;;
       esac
     fi
-    exec ${lib.getExe ghPackage} "$@"
+    ${realOnPath "gh" (lib.getExe ghPackage)}
+    exec "$real" "$@"
   '';
 
   # An `ssh` that redirects config to the checkout's owned creds copy.
@@ -185,7 +206,7 @@ let
   # beside the binding file. Outside the sandbox, or with no root or copy, it
   # falls through to real ssh unchanged, so it is inert there.
   sshWrapper = pkgs.writeShellScriptBin "ssh" ''
-    real=${cfg.runtime.opensshPackage}/bin/ssh
+    ${realOnPath "ssh" "${cfg.runtime.opensshPackage}/bin/ssh"}
     transport=()
     if [ -n "''${AGENT_SANDBOX_CODEX_POLICY:-}" ]; then
       # OpenSSH does not consume HTTP_PROXY. Codex's isolated network
@@ -398,17 +419,7 @@ let
       done
     fi
     unset AGENT_SANDBOX_NATIVE_BWRAP_ACTIVE
-    real=
-    IFS=: read -ra dirs <<<"$PATH"
-    for dir in "''${dirs[@]}"; do
-      if [ -x "$dir/bwrap" ] && ! [ "$dir/bwrap" -ef "''${BASH_SOURCE[0]}" ]; then
-        real=$dir/bwrap
-        break
-      fi
-    done
-    if [ -z "$real" ]; then
-      real=${lib.getExe' pkgs.bubblewrap "bwrap"}
-    fi
+    ${realOnPath "bwrap" (lib.getExe' pkgs.bubblewrap "bwrap")}
     if [ -z "''${AGENT_SANDBOX_ROOT:-}''${${devicesEnvVar}:-}" ]; then
       exec "$real" "$@"
     fi
