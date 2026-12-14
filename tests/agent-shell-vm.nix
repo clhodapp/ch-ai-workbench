@@ -13,17 +13,69 @@
 # A terminal in the same session runs a command through `agent-sandbox
 # run`, which gives it a separate pseudo-terminal; resizing the
 # terminal must reach the command inside the sandbox.
+#
+# The home-manager configuration of `alice` declares the editor inside
+# it as a nemacs configuration. `homeConfigurationOf` evaluates it from
+# `home`, its module, and `editor`, a module of the editor. The test
+# activates it as `alice`, as `home-manager switch` does, from its
+# activation package, which the node carries under /etc.
 {
   pkgs,
   lib,
   self,
-  home-manager,
-  homeModules,
+  homeConfigurationOf,
   llmAgents,
 }:
 let
   mockPort = 18799;
   mockBase = "http://127.0.0.2:${toString mockPort}/v1";
+
+  homeConfiguration = homeConfigurationOf {
+    home = {
+      home.username = "alice";
+      home.homeDirectory = "/home/alice";
+      home.stateVersion = "25.05";
+      # A login shell of `alice` reads the session variables, which
+      # put the profile of the editor on `PATH`.
+      programs.bash.enable = true;
+      programs.git.enable = true;
+      ch-emacs-config.emacs.enable = true;
+      ch-ai-workbench = {
+        emacs.enable = true;
+        claude.enable = true;
+        claude-code.enable = true;
+        emacs-integration.enable = true;
+        agent-sandbox = {
+          enable = true;
+          runtime.sandboxRuntimePackage = llmAgents.sandbox-runtime;
+          modules.mock = {
+            description = "the mock model API";
+            allowedDomains = [ "127.0.0.2:${toString mockPort}" ];
+          };
+        };
+        opencode = {
+          enable = true;
+          package = llmAgents.opencode2;
+          providers = lib.mkForce { };
+          settings = {
+            model = "mock/mock-model";
+            provider.mock = {
+              npm = "@ai-sdk/openai-compatible";
+              name = "mock";
+              options = {
+                baseURL = mockBase;
+                apiKey = "mock";
+              };
+              models.mock-model.name = "mock-model";
+            };
+          };
+        };
+      };
+      home.sessionVariables.OPENCODE_DISABLE_MODELS_FETCH = "1";
+    };
+    # The test starts the Emacs daemon itself, on the X display.
+    editor.bundles.daemon.enable = false;
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "agent-shell-vm";
@@ -36,61 +88,16 @@ pkgs.testers.runNixOSTest {
       imports = [
         (pkgs.path + "/nixos/tests/common/user-account.nix")
         (pkgs.path + "/nixos/tests/common/x11.nix")
-        home-manager.nixosModules.home-manager
       ];
       virtualisation.memorySize = 4096;
       virtualisation.cores = 4;
       test-support.displayManager.auto.user = "alice";
       environment.systemPackages = [ pkgs.tmux ];
+      environment.etc."home-alice".source = homeConfiguration.activationPackage;
 
       systemd.services.mock-inference = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig.ExecStart = "${lib.getExe pkgs.python3} ${self}/tests/agent-sandbox/mock-inference.py 127.0.0.2 ${toString mockPort} /tmp/requests.jsonl list-buffers";
-      };
-
-      home-manager.useGlobalPkgs = true;
-      home-manager.users.alice = {
-        imports = homeModules;
-        home.stateVersion = "25.05";
-        programs.git.enable = true;
-        ch-emacs-config.emacs.enable = true;
-        # The test starts the Emacs daemon itself, on the X display. The
-        # managed daemon rotates at activation, which at boot runs before
-        # the runtime directory of the user exists.
-        programs.nemacs.settings.bundles.daemon.enable = false;
-        ch-ai-workbench = {
-          emacs.enable = true;
-          claude.enable = true;
-          claude-code.enable = true;
-          emacs-integration.enable = true;
-          agent-sandbox = {
-            enable = true;
-            runtime.claudePackage = pkgs.hello;
-            runtime.sandboxRuntimePackage = llmAgents.sandbox-runtime;
-            modules.mock = {
-              description = "the mock model API";
-              allowedDomains = [ "127.0.0.2:${toString mockPort}" ];
-            };
-          };
-          opencode = {
-            enable = true;
-            package = llmAgents.opencode2;
-            providers = lib.mkForce { };
-            settings = {
-              model = "mock/mock-model";
-              provider.mock = {
-                npm = "@ai-sdk/openai-compatible";
-                name = "mock";
-                options = {
-                  baseURL = mockBase;
-                  apiKey = "mock";
-                };
-                models.mock-model.name = "mock-model";
-              };
-            };
-          };
-        };
-        home.sessionVariables.OPENCODE_DISABLE_MODELS_FETCH = "1";
       };
     };
 
@@ -105,11 +112,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_x()
     machine.wait_for_unit("mock-inference.service")
-    try:
-        machine.wait_for_unit("home-manager-alice.service")
-    except Exception:
-        print(machine.execute("journalctl -u home-manager-alice.service --no-pager | tail -80")[1])
-        raise
+    alice("/etc/home-alice/activate")
 
     alice("git init -q repo && agent-sandbox enroll mock -C repo --quiet")
 

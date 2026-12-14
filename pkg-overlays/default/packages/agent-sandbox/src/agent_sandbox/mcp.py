@@ -2,10 +2,9 @@
 """The agent tools: an MCP server on stdio, started by Claude Code from
 the skills-dir plugin.
 
-A sandboxed agent cannot inspect or change the sandbox it runs in from Bash: in
-a masked enrollment the registry and parts are unreadable, the settings
-and binding files are write-guarded, and the consent spool is outside
-the write scope. Claude Code starts MCP servers outside the Bash
+A sandboxed agent cannot change the sandbox it runs in from Bash: the
+settings and binding files are write-guarded, and the consent spool is
+outside the write scope. Claude Code starts MCP servers outside the Bash
 sandbox, so these tools can read the registry, prompt the user, and
 apply the user's answer. The agent asks; only the user's answer changes
 the checkout.
@@ -65,8 +64,9 @@ SERVER_INFO = {"name": "agent-sandbox", "version": "0.1.0"}
 PROTOCOL_VERSION = "2025-06-18"
 CONSENT_ENV = "AGENT_SANDBOX_CONSENT"
 # How long a prompt waits for the user before the request reports no
-# answer. A forgotten prompt otherwise holds the agent's turn.
-PROMPT_DEADLINE_SECONDS = 15 * 60
+# answer. Claude Code moves a tool call that runs this long to the
+# background, and the user may get to the prompt hours later.
+PROMPT_DEADLINE_SECONDS = 24 * 60 * 60
 POLL_SECONDS = 0.2
 
 # The answers that enable a module, to how long it stays chosen (None:
@@ -102,10 +102,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "describe-module",
         "description": (
-            "Show what a sandbox module would allow: the commands and packages it puts on PATH, "
-            "network domains, unix sockets, device nodes, writable and readable paths, commands it runs "
-            "outside the sandbox, environment, whether it unmasks the Nix store, and the modules "
-            "enabling it would also enable. Also its status in this checkout."
+            "Show what a sandbox module would allow: network domains, unix sockets, device nodes, "
+            "writable and readable paths, commands it runs outside the sandbox, environment, and the "
+            "modules enabling it would also enable. Also its status in this checkout."
         ),
         "inputSchema": {"type": "object", "properties": {"module": _MODULE_ARG}, "required": ["module"]},
         "annotations": {"readOnlyHint": True},
@@ -446,8 +445,8 @@ class Server:
                 return value, result.get("text"), ""
             return "none", None, f"The user chose not now for {name}; nothing is recorded, so you may ask later."
         if status == "timeout":
-            minutes = PROMPT_DEADLINE_SECONDS // 60
-            return "none", None, f"The user did not answer within {minutes} minutes; nothing is recorded."
+            hours = PROMPT_DEADLINE_SECONDS // 3600
+            return "none", None, f"The user did not answer within {hours} hours; nothing is recorded."
         if status == "pending":
             note = (
                 f"No prompt could be shown to the user right now. The question is stored: the user "

@@ -68,13 +68,11 @@
       mermanMmdcShim = pkgs.writeShellScriptBin "mmdc" ''exec ${lib.getExe merman} mmdc "$@"'';
 
       # Sandbox modules covering each composition rule the CLI
-      # applies to real parts: a closure-masked module, one that
-      # requires another, a base module, a unix socket, and one
-      # that unmasks the store. Any package stands in for the CLI
-      # a host runs: the check composes parts, not a live sandbox.
+      # applies to real parts: a plain module, one that requires
+      # another, a base module, a unix socket, and one that grants
+      # nix. The check composes parts, not a live sandbox.
       sandboxModules = {
         enable = true;
-        runtime.claudePackage = pkgs.hello;
         # An srt that records how `agent-sandbox run` called it: its
         # arguments, its settings file, and one variable of the
         # agent's environment.
@@ -93,25 +91,18 @@
         modules = {
           search = {
             description = "a searcher";
-            toolset = [ pkgs.fd ];
+            allowWrite = [ "/build/search-index" ];
           };
-          git = {
-            toolset = [ pkgs.git ];
-            allowedDomains = [ "github.com" ];
-          };
+          git.allowedDomains = [ "github.com" ];
           github = {
             requires = [ "git" ];
-            toolset = [ pkgs.gh ];
             allowedDomains = [ "*.githubusercontent.com" ];
           };
           agent = {
             allowedDomains = [ "*.anthropic.com" ];
             allowUnixSockets = [ "/run/agent.sock" ];
           };
-          nix = {
-            allowNix = true;
-            toolset = [ pkgs.hello ];
-          };
+          nix.allowNix = true;
           forge.trustedExecutables = [ "greet" ];
           # Nodes the Nix build sandbox has: a glob, a symlink
           # (/dev/stdin resolves to /dev/null when stdin is
@@ -140,7 +131,7 @@
         };
       };
 
-      sandboxHomeFiles =
+      sandboxConfiguration =
         (inputs.home-manager.lib.homeManagerConfiguration {
           inherit pkgs;
           modules = [
@@ -152,7 +143,11 @@
               ch-ai-workbench.agent-sandbox = sandboxModules;
             }
           ];
-        }).config.home-files;
+        }).config;
+      sandboxHomeFiles = sandboxConfiguration.home-files;
+      # The bin directory of the profile the configuration installs,
+      # where the wrappers and the trusted-executable stubs are.
+      sandboxProfile = "${sandboxConfiguration.home.path}/bin";
 
       # Home-manager configurations of `tester` that select the
       # microvm module with the given kinds of ch-microvm and the
@@ -258,6 +253,7 @@
       # The hook packages from this layer's library, so the checks
       # below drive the same scripts a real configuration installs.
       claudePushPrCheckHook = workbench.mkClaudePushPrCheckHook { inherit pkgs; };
+      claudeDirenvHook = workbench.mkClaudeDirenvHook { inherit pkgs; };
       claudePrOriginHook = workbench.mkClaudePrOriginHook { inherit pkgs; };
       claudeStackReminderHook = workbench.mkClaudeStackReminderHook { inherit pkgs; };
       claudeRedactHook = workbench.mkClaudeRedactHook { inherit pkgs; };
@@ -275,62 +271,109 @@
         claude-consent = claudeConsent;
       };
 
+      # Home-manager configurations of `tester` that carry the editor,
+      # each declared, as a consumer declares it, in a caisson top
+      # with the editor inside it as the nemacs configuration `editor`.
+      # `configurations` maps the name of each to `modules`, its
+      # modules, and `editorModule`, a module of its editor.
+      editorHomeConfigurations =
+        configurations:
+        (lib.caisson.structural.mkTopConfiguration {
+          moduleImports = _modules: [ ];
+          configModule =
+            { lib, ... }:
+            {
+              caisson.home-manager.configurations = lib.mapAttrs (
+                _name: configuration:
+                lib.caisson.home-manager.mkConfiguration {
+                  ecosystemSrc = _dependencies: inputs.home-manager;
+                  configModule =
+                    { lib, ... }:
+                    {
+                      imports = configuration.modules;
+                      caisson.nemacs.configurations.editor = lib.caisson.nemacs.mkConfiguration {
+                        configModule = configuration.editorModule or { };
+                      };
+                    };
+                }
+              ) configurations;
+            };
+        }).homeConfigurations;
+
+      # The editor of a home-manager configuration from
+      # `editorHomeConfigurations`: the evaluated nemacs configuration
+      # `editor`, as the home-manager configuration exports it.
+      editorOf =
+        configuration:
+        (lib.findFirst
+          (
+            entry:
+            entry.manifest.outputs.profile.kind == "nemacs" && entry.manifest.outputs.profile.name == "editor"
+          )
+          (throw "the home-manager configuration exports no nemacs configuration `editor`")
+          configuration.config.caisson.exports.configurations
+        ).manifest.value.config;
+
+      editorConfigurations = editorHomeConfigurations {
+        workbench.modules = workbenchConfigurationModules;
+        selective.modules = selectiveConfigurationModules;
+      };
+      workbenchConfiguration = editorConfigurations.workbench;
+      selectiveConfiguration = editorConfigurations.selective;
+
       # A home-manager configuration of `tester` with every module
       # of this layer and the editor's Emacs module.
-      workbenchConfiguration = inputs.home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [
-          inputs.ch-emacs-config.modules.homeManager.emacs
-          self.modules.homeManager.emacs
-          self.modules.homeManager.gptel
-          self.modules.homeManager.claude
-          self.modules.homeManager.claude-code
-          self.modules.homeManager.agent-sandbox
-          self.modules.homeManager.codex
-          self.modules.homeManager.emacs-integration
-          # Without kinds, the microvm module adds nothing.
-          self.modules.homeManager.microvm
-          self.modules.homeManager.opencode
-          {
-            home.username = "tester";
-            home.homeDirectory = "/home/tester";
-            home.stateVersion = "25.05";
-            # The claude-code module contributes global git
-            # excludes; with git enabled the check evaluates
-            # that file too.
-            programs.git.enable = true;
-            ch-emacs-config.emacs.enable = true;
-            ch-ai-workbench.emacs.enable = true;
-            # Forces the gptel option types and the init append
-            # through evaluation and the byte compiler.
-            ch-ai-workbench.gptel = {
-              enable = true;
-              backend = "fireworks";
-              model = "accounts/fireworks/models/deepseek-v4-flash";
-            };
-            ch-ai-workbench.claude.enable = true;
-            # Stand-ins for the ACP adapters: the check reads the
-            # commands agent-shell gets, and runs neither.
-            ch-ai-workbench.claude-code = {
-              enable = true;
-              acpPackage = pkgs.writeShellScriptBin "claude-agent-acp" "exit 1";
-              settings.env.WORKBENCH_CHECK = "1";
-            };
-            ch-ai-workbench.agent-sandbox = sandboxModules;
-            ch-ai-workbench.codex = {
-              enable = true;
-              package = pkgs.codex;
-              acpPackage = pkgs.writeShellScriptBin "codex-acp" "exit 1";
-              settings.tui.notifications = true;
-            };
-            ch-ai-workbench.emacs-integration.enable = true;
-            ch-ai-workbench.opencode = {
-              enable = true;
-              package = pkgs.opencode;
-            };
-          }
-        ];
-      };
+      workbenchConfigurationModules = [
+        inputs.ch-emacs-config.modules.homeManager.emacs
+        self.modules.homeManager.emacs
+        self.modules.homeManager.gptel
+        self.modules.homeManager.claude
+        self.modules.homeManager.claude-code
+        self.modules.homeManager.agent-sandbox
+        self.modules.homeManager.codex
+        self.modules.homeManager.emacs-integration
+        # Without kinds, the microvm module adds nothing.
+        self.modules.homeManager.microvm
+        self.modules.homeManager.opencode
+        {
+          home.username = "tester";
+          home.homeDirectory = "/home/tester";
+          home.stateVersion = "25.05";
+          # The claude-code module contributes global git
+          # excludes; with git enabled the check evaluates
+          # that file too.
+          programs.git.enable = true;
+          ch-emacs-config.emacs.enable = true;
+          ch-ai-workbench.emacs.enable = true;
+          # Forces the gptel option types and the init append
+          # through evaluation and the byte compiler.
+          ch-ai-workbench.gptel = {
+            enable = true;
+            backend = "fireworks";
+            model = "accounts/fireworks/models/deepseek-v4-flash";
+          };
+          ch-ai-workbench.claude.enable = true;
+          # Stand-ins for the ACP adapters: the check reads the
+          # commands agent-shell gets, and runs neither.
+          ch-ai-workbench.claude-code = {
+            enable = true;
+            acpPackage = pkgs.writeShellScriptBin "claude-agent-acp" "exit 1";
+            settings.env.WORKBENCH_CHECK = "1";
+          };
+          ch-ai-workbench.agent-sandbox = sandboxModules;
+          ch-ai-workbench.codex = {
+            enable = true;
+            package = pkgs.codex;
+            acpPackage = pkgs.writeShellScriptBin "codex-acp" "exit 1";
+            settings.tui.notifications = true;
+          };
+          ch-ai-workbench.emacs-integration.enable = true;
+          ch-ai-workbench.opencode = {
+            enable = true;
+            package = pkgs.opencode;
+          };
+        }
+      ];
 
       # The activation entries that merge the declared settings into
       # the configuration files of the agents, rewritten from the
@@ -349,41 +392,50 @@
             "codexSettings"
           ];
 
-      agentShellInit = workbenchConfiguration.config.programs.nemacs.settings.bundles.agent-shell.init;
+      # The init emacs-integration adds to a bundle of the editor: the
+      # file the home-manager configuration writes, which the bundle
+      # loads at the end of its init.
+      bundleInitOf =
+        configuration: name:
+        let
+          file = "ch-ai-workbench/bundles/${name}.el";
+          init = (editorOf configuration).bundles.${name}.init;
+        in
+        assert lib.hasInfix "${configuration.config.xdg.configHome}/${file}" init;
+        configuration.config.xdg.configFile.${file}.text;
+
+      agentShellInit = bundleInitOf workbenchConfiguration "agent-shell";
 
       # A home-manager configuration that wires OpenCode into Emacs
       # and leaves Codex out, and that has no Claude Code at all.
-      selectiveConfiguration = inputs.home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [
-          inputs.ch-emacs-config.modules.homeManager.emacs
-          self.modules.homeManager.emacs
-          self.modules.homeManager.claude
-          self.modules.homeManager.codex
-          self.modules.homeManager.opencode
-          self.modules.homeManager.emacs-integration
-          {
-            home.username = "tester";
-            home.homeDirectory = "/home/tester";
-            home.stateVersion = "25.05";
-            ch-emacs-config.emacs.enable = true;
-            ch-ai-workbench.emacs.enable = true;
-            ch-ai-workbench.claude.enable = true;
-            ch-ai-workbench.codex = {
-              enable = true;
-              package = pkgs.codex;
-            };
-            ch-ai-workbench.opencode = {
-              enable = true;
-              package = pkgs.opencode;
-            };
-            ch-ai-workbench.emacs-integration = {
-              enable = true;
-              agents.codex.enable = false;
-            };
-          }
-        ];
-      };
+      selectiveConfigurationModules = [
+        inputs.ch-emacs-config.modules.homeManager.emacs
+        self.modules.homeManager.emacs
+        self.modules.homeManager.claude
+        self.modules.homeManager.codex
+        self.modules.homeManager.opencode
+        self.modules.homeManager.emacs-integration
+        {
+          home.username = "tester";
+          home.homeDirectory = "/home/tester";
+          home.stateVersion = "25.05";
+          ch-emacs-config.emacs.enable = true;
+          ch-ai-workbench.emacs.enable = true;
+          ch-ai-workbench.claude.enable = true;
+          ch-ai-workbench.codex = {
+            enable = true;
+            package = pkgs.codex;
+          };
+          ch-ai-workbench.opencode = {
+            enable = true;
+            package = pkgs.opencode;
+          };
+          ch-ai-workbench.emacs-integration = {
+            enable = true;
+            agents.codex.enable = false;
+          };
+        }
+      ];
 
       # A home-manager configuration whose Codex and OpenCode run
       # whole inside the sandbox of a checkout under the real srt, against a mock model API on
@@ -440,11 +492,16 @@
           home.username = "tester";
           home.homeDirectory = "/build/home";
           home.stateVersion = "25.05";
+          # The tools the probes run inside the sandbox, from the
+          # profile the check puts on PATH.
+          home.packages = [
+            pkgs.git
+            pkgs.procps
+            pkgs.python3
+            pkgs.zsh
+          ];
           ch-ai-workbench.agent-sandbox = {
             enable = true;
-            # The Claude Code that the check runs, so its closure is
-            # readable inside the sandbox it builds for Bash commands.
-            runtime.claudePackage = llmAgents.claude-code;
             runtime.sandboxRuntimePackage = llmAgents.sandbox-runtime;
             # The stand-in of the Emacs bridge, served from
             # outside the sandbox.
@@ -458,10 +515,6 @@
                 "git"
                 "github"
               ];
-              toolset = [
-                pkgs.python3
-                pkgs.zsh
-              ];
               # Codex's native domain policies are host-scoped.
               allowedDomains = [ "127.0.0.2" ];
               allowLocalBinding = true;
@@ -472,12 +525,10 @@
             };
             modules.git = {
               description = "Git repository writes";
-              toolset = [ pkgs.git ];
               allowGit = true;
             };
             modules.github = {
               description = "GitHub CLI with keyring credentials";
-              toolset = [ pkgs.gh ];
               githubKeyring = true;
             };
             trustedExecutables.github-auth-token.program = toString (
@@ -687,25 +738,31 @@
               agent-sandbox list | tee list.txt
               grep -qx 'agent (in every enrollment)' list.txt
               grep -qx 'github (requires git)' list.txt
-              grep -qx 'nix (unmasks the store)' list.txt
+              grep -qx 'nix' list.txt
               grep -qx 'search: a searcher' list.txt
 
               git init -q repo
               agent-sandbox enroll search github -C repo
               settings=repo/.claude/settings.local.json
               jq -e '.sandbox.failIfUnavailable and (.sandbox.allowUnsandboxedCommands | not)' "$settings"
-              jq -e '.sandbox.filesystem.denyRead == ["/nix/store"]' "$settings"
-              for pkg in ${pkgs.fd} ${pkgs.gh} ${pkgs.git} ${pkgs.hello}; do
-                jq -e --arg p "$pkg" '.sandbox.filesystem.allowRead | index($p)' "$settings"
-              done
+              jq -e '.sandbox.filesystem | has("denyRead") or has("allowRead") | not' "$settings"
+              jq -e '.sandbox.filesystem.allowWrite == ["/build/search-index"]' "$settings"
+              jq -e '.env | has("PATH") | not' "$settings"
               jq -e '.sandbox.network.allowedDomains | sort == ["*.anthropic.com", "*.githubusercontent.com", "github.com"]' "$settings"
               jq -e '.sandbox.network.allowUnixSockets == ["/run/agent.sock"] and .sandbox.network.allowAllUnixSockets' "$settings"
               jq -e '.env.AGENT_SANDBOX_UNIX_SOCKETS == "/run/agent.sock"' "$settings"
               jq -e '.env.AGENT_SANDBOX_DEVICES == ""' "$settings"
               shell=$(jq -r .env.SHELL "$settings")
               case "$shell" in *agent-sandbox-socket-shell/bin/bash) ;; *) echo "SHELL is $shell"; exit 1 ;; esac
-              for cmd in fd gh git ssh agent-sandbox bwrap; do
-                PATH=$(jq -r .env.PATH "$settings") command -v "$cmd"
+              # The profile holds the CLI, the sandbox tools and the
+              # wrappers, which take priority over the real tools.
+              for cmd in agent-sandbox socat rg which; do
+                test -x "${sandboxProfile}/$cmd"
+              done
+              for cmd in ssh gh bwrap; do
+                case "$(readlink -f "${sandboxProfile}/$cmd")" in
+                  *-openssh-*|*-gh-*|*-bubblewrap-*) echo "the profile's $cmd is not the wrapper"; exit 1 ;;
+                esac
               done
               agent-sandbox status -C repo
 
@@ -718,7 +775,7 @@
 
               agent-sandbox add nix -C repo
               jq -e '.sandbox.filesystem | has("denyRead") | not' "$settings"
-              jq -e '.sandbox.filesystem.allowWrite == ["/home/tester/.cache/nix"]' "$settings"
+              jq -e '.sandbox.filesystem.allowWrite | sort == ["/build/search-index", "/home/tester/.cache/nix"]' "$settings"
               jq -e '.sandbox.network.allowUnixSockets | sort == ["/nix/var/nix/daemon-socket/socket", "/run/agent.sock"]' "$settings"
 
               agent-sandbox drop nix github -C repo
@@ -736,8 +793,8 @@
               tail -n 3 "$SRT_PROBE/args" | tr '\n' ' ' | grep -qx -- '/bin/agent --inside work '
               test "$(cat "$SRT_PROBE/env")" = set
               srt_settings="$SRT_PROBE/settings.json"
-              jq -e '.filesystem.denyRead == ["/nix/store"]' "$srt_settings"
-              jq -e --arg p ${pkgs.fd} '.filesystem.allowRead | index($p)' "$srt_settings"
+              jq -e '.filesystem.denyRead == []' "$srt_settings"
+              jq -e '.filesystem.allowWrite | index("/build/search-index")' "$srt_settings"
               jq -e --arg r "$PWD/repo" '.filesystem.allowWrite[0] == $r' "$srt_settings"
               jq -e --arg r "$PWD/repo" '.filesystem.denyWrite | index($r + "/.agent-sandbox/binding.json")' "$srt_settings"
               jq -e '.network.allowedDomains == ["*.anthropic.com"]' "$srt_settings"
@@ -748,15 +805,14 @@
               # What a module allows, read from the parts the
               # module builds, and a recorded refusal.
               agent-sandbox show github -C repo | tee show.txt
-              grep -qx 'Commands put on PATH: gh' show.txt
-              grep -qx 'From packages: ${pkgs.gh.name}' show.txt
+              grep -qx 'Network domains reachable: \*.githubusercontent.com' show.txt
               grep -qx 'Enabling it also enables: git' show.txt
               agent-sandbox decline nix --reason 'no store here' -C repo
               agent-sandbox status -C repo | grep -q 'declined \[nix\]'
 
-              # A device list, and the bwrap wrapper applying it. A
-              # bwrap that prints its arguments stands in for the
-              # real one after the wrapper on PATH.
+              # A device list, and the bwrap wrapper of the profile
+              # applying it. A bwrap that prints its arguments stands
+              # in for the real one after the wrapper on PATH.
               git init -q repo3
               agent-sandbox enroll devices -C repo3
               settings3=repo3/.claude/settings.local.json
@@ -764,8 +820,7 @@
               test "$devices" = "$(printf '%s\n' '/dev/zer*' /dev/stdin /dev/shm /dev/agent-sandbox-absent)"
               agent-sandbox show devices -C repo3 \
                 | grep -qx 'Device nodes openable: /dev/zer\*, /dev/stdin, /dev/shm, /dev/agent-sandbox-absent'
-              wrapper=$(PATH=$(jq -r .env.PATH "$settings3") command -v bwrap)
-              case "$wrapper" in *-bubblewrap-*) echo "PATH finds $wrapper first"; exit 1 ;; esac
+              wrapper=$(readlink -f "${sandboxProfile}/bwrap")
               mkdir recorder
               printf '#!${pkgs.bash}/bin/sh\nprintf "%%s\\n" "$@"\n' > recorder/bwrap
               chmod +x recorder/bwrap
@@ -784,6 +839,10 @@
               fi
               test "$(wrap "$devices" --version)" = --version
               test "$(wrap "" --dev /dev true)" = "$(printf '%s\n' --dev /dev true)"
+              # Outside an enrolled session the wrapper passes every
+              # call through unchanged.
+              test "$(PATH="''${wrapper%/*}:$PWD/recorder" "$wrapper" --dev /dev true < /dev/null)" \
+                = "$(printf '%s\n' --dev /dev true)"
               if wrap /etc/passwd --dev /dev true; then
                 echo "the wrapper bound a path outside /dev"; exit 1
               fi
@@ -800,7 +859,7 @@
               jq -s -e '.[1].result.content[0].text | fromjson | .modules | map({(.name): .status}) | add
                 == {agent: "enabled (base)", devices: "available", forge: "available", git: "available", github: "available", nix: "declined", search: "enabled"}' mcp.jsonl
               jq -s -e '.[2].result.content[0].text | test("declined nix .*no store here")' mcp.jsonl
-              jq -s -e '.[3].result.content[0].text | fromjson | .commands == ["fd"]' mcp.jsonl
+              jq -s -e '.[3].result.content[0].text | fromjson | .allowWrite == ["/build/search-index"]' mcp.jsonl
 
               # The plugin starts that server with both tools pinned.
               manifest=${self.packages.${system}.agent-sandbox-plugin}/.claude-plugin/plugin.json
@@ -826,7 +885,7 @@
               settings2=repo2/.claude/settings.local.json
               jq -e --arg s "$sock" '.sandbox.network.allowUnixSockets | index($s)' "$settings2"
               jq -e --arg s "$sock" '.env.AGENT_SANDBOX_UNIX_SOCKETS | split("\n") | index($s)' "$settings2"
-              stub=$(PATH=$(jq -r .env.PATH "$settings2") command -v greet)
+              stub=${sandboxProfile}/greet
               rc=0
               "$stub" 2> stub.err || rc=$?
               test "$rc" = 255
@@ -863,7 +922,9 @@
         emacs-integration-selective =
           let
             selective = selectiveConfiguration.config;
-            bundles = selective.programs.nemacs.settings.bundles;
+            bundles = lib.genAttrs [ "agent-shell" "claude-queue" ] (name: {
+              init = bundleInitOf selectiveConfiguration name;
+            });
           in
           assert selective.ch-ai-workbench.opencode.mcpServers ? emacs;
           assert selective.ch-ai-workbench.opencode.plugins ? workbench-consent;
@@ -1005,9 +1066,15 @@
               claude = lib.getExe llmAgents.claude-code;
               landlockShim = lib.getExe self.packages.${system}.landlock-shim;
               codexSettings = agentsConfiguration.config.home.activation.codexSettings.data;
+              # The opencode module writes the plugin lock file for
+              # OpenCode 1 only; OpenCode 2 starts without it.
               opencodePluginDependencies =
-                agentsConfiguration.config.home.activation.opencodePluginDependencies.data;
+                agentsConfiguration.config.home.activation.opencodePluginDependencies.data or "";
               agentSandboxConfig = "${agentsConfiguration.config.home-files}/.config/agent-sandbox";
+              # The profile of the configuration, first on PATH as on
+              # a host: sandboxed commands run with the PATH of the
+              # agent that starts them.
+              profile = "${agentsConfiguration.config.home.path}/bin";
             }
             ''
               # Codex's native backend runs its commands under
@@ -1023,6 +1090,7 @@
               echo "agent-sandbox-agents: running at Landlock ABI $abi"
 
               test "$TMPDIR" = /build
+              export PATH="$profile:$PATH"
               export HOME=/build/home XDG_RUNTIME_DIR=/build/run
               export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share
               export XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
@@ -1059,8 +1127,10 @@
               [mcp_servers.emacs.tools.mark]
               approval_mode = "approve"
               EOF
-              eval "$opencodePluginDependencies"
-              test -d "$XDG_CONFIG_HOME/opencode/node_modules"
+              if [ -n "$opencodePluginDependencies" ]; then
+                eval "$opencodePluginDependencies"
+                test -d "$XDG_CONFIG_HOME/opencode/node_modules"
+              fi
 
               python3 ${self}/tests/agent-sandbox/mock-inference.py 127.0.0.2 ${toString mockPort} "$TMPDIR/requests.jsonl" &
               for _ in $(seq 50); do
@@ -1155,10 +1225,9 @@
               claude_probe bus claude-network-probe.py claude-network-passed
 
               # The github module names a global git config that makes gh
-              # the credential helper for github.com: the git of the
-              # sandbox asks gh, here a stand-in ahead of the module's gh
-              # that answers with a fixed token.
-              sandboxPath=$(jq -r .env.PATH "$TMPDIR/repo-bus/.claude/settings.local.json")
+              # the credential helper for github.com: git asks gh, here
+              # a stand-in ahead of the profile's gh that answers with a
+              # fixed token.
               gitconfig=$(jq -r .env.GIT_CONFIG_GLOBAL "$TMPDIR/repo-bus/.claude/settings.local.json")
               test -f "$gitconfig"
               mkdir -p "$TMPDIR/fake-gh"
@@ -1170,7 +1239,7 @@
               GH
               chmod +x "$TMPDIR/fake-gh/gh"
               creds=$(printf 'protocol=https\nhost=github.com\n\n' \
-                | env PATH="$TMPDIR/fake-gh:$sandboxPath" GIT_CONFIG_GLOBAL="$gitconfig" GIT_TERMINAL_PROMPT=0 \
+                | env PATH="$TMPDIR/fake-gh:$PATH" GIT_CONFIG_GLOBAL="$gitconfig" GIT_TERMINAL_PROMPT=0 \
                   git credential fill)
               grep -qx 'password=probe-token' <<<"$creds" || { echo "git did not ask gh: $creds"; exit 1; }
 
@@ -1250,16 +1319,23 @@
             self
             llmAgents
             ;
-          inherit (inputs) home-manager;
-          homeModules = [
-            inputs.ch-emacs-config.modules.homeManager.emacs
-            self.modules.homeManager.emacs
-            self.modules.homeManager.claude
-            self.modules.homeManager.claude-code
-            self.modules.homeManager.agent-sandbox
-            self.modules.homeManager.emacs-integration
-            self.modules.homeManager.opencode
-          ];
+          homeConfigurationOf =
+            { home, editor }:
+            (editorHomeConfigurations {
+              alice = {
+                modules = [
+                  inputs.ch-emacs-config.modules.homeManager.emacs
+                  self.modules.homeManager.emacs
+                  self.modules.homeManager.claude
+                  self.modules.homeManager.claude-code
+                  self.modules.homeManager.agent-sandbox
+                  self.modules.homeManager.emacs-integration
+                  self.modules.homeManager.opencode
+                  home
+                ];
+                editorModule = editor;
+              };
+            }).alice;
         };
 
         github-keyring-vm = import "${self}/tests/github-keyring-vm.nix" {
@@ -1766,6 +1842,99 @@
               touch $out
             '';
 
+        # The direnv hook through one session. The check stands in
+        # for Claude Code in handling the environment files: each
+        # event writes its file, a directory change empties the
+        # CwdChanged and FileChanged files, and a Bash command
+        # sources the SessionStart, CwdChanged and FileChanged
+        # files in that order. Starting in a/ loads it; cd to b/,
+        # which has no .envrc, unloads it; cd to c/ loads c/; an
+        # allowed edit of c/.envrc reloads, and an edit left
+        # unallowed unloads and reports the block. A compaction
+        # writes nothing, PATH never carries the hook's tools, and
+        # SessionEnd deletes the kept files.
+        claude-direnv-hook =
+          pkgs.runCommand "claude-direnv-hook"
+            {
+              nativeBuildInputs = [
+                pkgs.direnv
+                pkgs.jq
+              ];
+            }
+            ''
+              hook=${lib.getExe claudeDirenvHook}
+              export HOME="$TMPDIR/home" XDG_STATE_HOME="$TMPDIR/state"
+              export XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME"
+              unset FOO BAR
+              w=$TMPDIR/work env=$TMPDIR/session-env
+              mkdir -p "$w/a" "$w/b" "$w/c" "$env"
+              printf 'export FOO=a\nwatch_file extra\n' >"$w/a/.envrc"
+              printf 'export FOO=c BAR=c\n' >"$w/c/.envrc"
+              direnv allow "$w/a"
+              direnv allow "$w/c"
+              basepath=$PATH
+
+              run() { # event file payload-fields
+                jq -cn --arg e "$1" "{session_id: \"sess-1\", hook_event_name: \$e} + $3" \
+                  | CLAUDE_ENV_FILE="$env/$2" "$hook" >"$TMPDIR/out.json"
+              }
+              sees() { # what a Bash command sees: VAR
+                ( for f in sessionstart cwdchanged filechanged; do
+                    [ -e "$env/$f" ] && eval "$(<"$env/$f")"
+                  done
+                  printf '%s' "''${!1-unset}" )
+              }
+              cd_to() {
+                : >"$env/cwdchanged"; : >"$env/filechanged"
+                run CwdChanged cwdchanged "{cwd: \"$w/$1\", old_cwd: \"$w\", new_cwd: \"$w/$1\"}"
+              }
+              watches() { jq -r '.hookSpecificOutput.watchPaths | join(" ")' "$TMPDIR/out.json"; }
+              # direnv compares the mtimes of the files it watches in
+              # whole seconds, so an edit is dated after the load
+              # before it.
+              later() { touch -d "@$(($(date +%s) + $1))" "$2"; }
+
+              run SessionStart sessionstart "{cwd: \"$w/a\", source: \"startup\"}"
+              [ "$(sees FOO)" = a ]
+              watches | grep -q "$w/a/.envrc"
+              watches | grep -q "$w/a/extra"
+              [ "$(sees PATH)" = "$basepath" ]
+
+              cd_to b
+              [ "$(sees FOO)" = unset ]
+              [ "$(sees PATH)" = "$basepath" ]
+              if watches | grep -q "$w/a/"; then exit 1; fi
+
+              cd_to c
+              [ "$(sees FOO)" = c ]
+              [ "$(sees BAR)" = c ]
+              watches | grep -q "$w/c/.envrc"
+
+              printf 'export FOO=c2\n' >"$w/c/.envrc"
+              later 5 "$w/c/.envrc"
+              direnv allow "$w/c"
+              run FileChanged filechanged "{cwd: \"$w/c\", file_path: \"$w/c/.envrc\", event: \"change\"}"
+              [ "$(sees FOO)" = c2 ]
+              [ "$(sees BAR)" = unset ]
+              jq -e 'has("systemMessage") | not' "$TMPDIR/out.json" >/dev/null
+
+              printf 'export FOO=c3\n' >"$w/c/.envrc"
+              later 10 "$w/c/.envrc"
+              run FileChanged filechanged "{cwd: \"$w/c\", file_path: \"$w/c/.envrc\", event: \"change\"}"
+              [ "$(sees FOO)" = unset ]
+              jq -e '.systemMessage | test("blocked")' "$TMPDIR/out.json" >/dev/null
+
+              cp "$env/sessionstart" "$TMPDIR/before"
+              run SessionStart sessionstart "{cwd: \"$w/c\", source: \"compact\"}"
+              cmp "$env/sessionstart" "$TMPDIR/before"
+
+              [ -d "$XDG_STATE_HOME/claude-direnv-hook/sess-1" ]
+              run SessionEnd none '{cwd: "/"}'
+              [ ! -e "$XDG_STATE_HOME/claude-direnv-hook/sess-1" ]
+              touch $out
+            '';
+
         # The stacked pull request reminder: gh pr create into a
         # branch other than main, master or develop (as --base X,
         # --base=X, -B X and quoted) names the pull request and the
@@ -2101,6 +2270,7 @@
           claude-push-pr-check-hook = check "build" "the push PR-state hook denies a push once, lets the identical re-issue through and stays silent on everything else";
           claude-tic-check-table = check "build" "each regex table entry with an ignore pattern fires on its positive sentences and stays silent on what its ignore pattern removes";
           claude-tic-check-judge = check "build" "the tic-check hooks route each write to the judge dimensions it calls for and report the scores as context";
+          claude-direnv-hook = check "build" "the direnv hook loads, reloads and unloads the environment of a session as it changes directory and its .envrc changes, and keeps PATH clear of its tools";
           claude-pr-origin-hook = check "build" "the pull-request origin hook records each link that gh pr create and gh-stack print, and nothing else";
           claude-stack-reminder-hook = check "build" "the stack reminder hook names GitHub stacks after gh pr create opens a pull request into a branch other than main, master or develop, and stays silent on everything else";
           claude-redact-hook = check "build" "the redact hook replaces a token in a tool result and marks the read for the reveal hook";

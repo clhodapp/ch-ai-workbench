@@ -3,9 +3,10 @@
 Nix-authored per-project configuration for the native command sandboxes
 of [Claude Code] and Codex, and a whole-agent sandbox for OpenCode.
 The `agent-sandbox` Home Manager module declares named
-sandbox **modules**, each saying what one kind of tooling (git, nix, a
-language toolchain) needs inside the sandbox: its executables, domains,
-sockets and writable paths. The `agent-sandbox` CLI binds each
+sandbox **modules**. Each module says what one kind of tooling (git,
+nix, a language toolchain) needs inside the sandbox, such as network
+domains, unix sockets, writable paths and device nodes. The
+`agent-sandbox` CLI binds each
 checkout to the set of modules its work needs by explicit
 **enrollment**, composing them into native sandbox rules, without
 placing anything in shared repositories.
@@ -47,31 +48,31 @@ Where things live in this repository:
 ## What it does
 
 Each project needs a different combination of tooling, while what it means
-to use a given tool (git needs `git`, `ssh` and GitHub's domains; nix
-needs `nix`, the daemon socket and an unmasked store) is the same in
-every project. A sandbox module states the second once; a checkout
-picks the first by naming modules.
+to use a given tool (git needs GitHub's domains; nix needs the daemon
+socket and its client cache) is the same in every project. A sandbox
+module states the second once; a checkout picks the first by naming
+modules.
 
-The home-manager module compiles every sandbox module into a *part*:
-the module's bin farm (a `buildEnv` of its toolset), the closure of
-that farm, and the grants it declares. One *base* part holds what every
-enrollment carries: the base farm (`runtime.basePackages` and the CLI),
-the ssh wrapper, the pinned shells, the Claude Code package and the
-sandbox runtime tools. Nix cannot know which combinations checkouts
-will choose, so the CLI composes at enroll time. The composed settings
-fragment for Claude Code's built-in sandbox carries:
+Modules grant access; they do not choose which commands exist.
+Sandboxed commands run with the PATH of the Claude Code process, which
+is the user's profile plus what the direnv hook of the claude-code
+module loads for the session's directory. The home-manager module
+installs into the profile what the sandbox itself needs: the sandbox
+runtime tools (`runtime.sandboxTools`), the CLI, the ssh wrapper, the
+device `bwrap` wrapper, the `gh` wrapper when a module sets
+`githubKeyring`, and a stub per trusted executable. The wrappers take
+priority over the real tools in the profile. Each one acts only inside
+an enrolled session and execs the real tool everywhere else.
 
-- `denyRead ["/nix/store"]` plus exact per-path `allowRead` entries for
-  the union of the chosen parts' closures. The mask is mount-level:
-  store paths outside the closure are *nonexistent* inside sandboxed
-  commands, so the chosen toolsets are the executable world, exact to
-  the store hash. One chosen module with `allowNix` unmasks the store
-  for the whole checkout.
-- An `env.PATH` of the ssh wrapper, the chosen modules' farms in name
-  order, then the base farm and the sandbox runtime tools, all by exact
-  store path (each checkout sees one consistent world: new after sync,
-  old-but-working when a sync hasn't reached it yet), and `env.SHELL`
-  pinned to the base bash.
+The home-manager module compiles every sandbox module into a *part*
+holding the grants it declares. One *base* part holds what every
+enrollment carries: the pinned shells and the helpers the CLI runs
+agents with. Nix cannot know which combinations checkouts will choose,
+so the CLI composes at enroll time. The composed settings fragment for
+Claude Code's built-in sandbox carries:
+
+- `env.SHELL` pinned to the base bash, or to the socket shell when a
+  chosen module lists unix sockets. The fragment sets no `PATH`.
 - The union of the chosen modules' list grants: read and write paths,
   allowed and denied domains, excluded commands, unix sockets.
 - `allowLocalBinding` when a chosen module requests local test servers.
@@ -89,8 +90,7 @@ fragment for Claude Code's built-in sandbox carries:
 The resolved set is the checkout's chosen modules plus `baseModules`,
 closed over each module's `requires`. Two chosen modules that set the
 same environment variable or passthrough setting to different values
-make enrollment fail with both values named; two modules that put the
-same command on PATH resolve to the module whose name sorts first.
+make enrollment fail with both values named.
 
 Enrolling a checkout (`agent-sandbox enroll git nix`) merges the
 fragment into the checkout's `.claude/settings.local.json`, a file
@@ -123,11 +123,8 @@ directory, or the one containing `DIR` with `-C DIR`.
 | `mcp` | Serve the agent tools over MCP on stdio (the plugin starts it) |
 | `run AGENT -- COMMAND` | Run a whole agent in this checkout's sandbox, or unchanged when the checkout is not enrolled (see "Whole agents") |
 
-The CLI is on every enrollment's PATH, so a sandboxed agent can run
-`agent-sandbox status` to verify the enrollment it runs under. Inside a
-masked enrollment the registry and parts (store symlinks) are
-unreadable, so status there reports the modules and settings integrity
-with freshness marked unknown rather than guessing.
+The CLI is in the profile, so a sandboxed agent can run `agent-sandbox
+status` to verify the enrollment it runs under.
 
 An abandoned checkout keeps its binding file, so the session-start hook
 still redirects job scratch and provisions credentials there; only the
@@ -135,8 +132,8 @@ sandbox fragment is gone.
 
 Parts regenerate at every home-manager switch; enrolled checkouts
 converge at point of use: the session-start hook heals staleness in
-the session it fires in, and an unhealed checkout keeps running its
-previous closure consistently. The binding file records the chosen names,
+the session it fires in, and an unhealed checkout keeps its previous
+fragment. The binding file records the chosen names,
 not their expansion, so a checkout tracks what its modules, their
 `requires` and `baseModules` become. No enumeration of enrollments
 exists anywhere, so nothing breaks when folders move. A session reads
@@ -180,10 +177,9 @@ cleanly because the old applied blob is the merge base.
 
 ## Agent tools
 
-An agent inside the sandbox cannot inspect or change the sandbox it runs in
-from Bash: in a masked enrollment the registry and parts are
-unreadable, the settings and binding files are write-guarded, and the
-consent spool (`$XDG_RUNTIME_DIR/claude-consent`) is outside the write
+An agent inside the sandbox cannot change the sandbox it runs in from
+Bash: the settings and binding files are write-guarded, and the consent
+spool (`$XDG_RUNTIME_DIR/claude-consent`) is outside the write
 scope. The plugin therefore declares an MCP server, `agent-sandbox
 mcp`, which Claude Code starts outside the Bash sandbox. Its tools act on
 the checkout the session was launched in (`CLAUDE_PROJECT_DIR`), because
@@ -193,7 +189,7 @@ that checkout's `settings.local.json` governs the session's sandbox.
 |---|---|
 | `list-modules` | Every declared module, with its status here: enabled (chosen, base, or required by another), declined, or available |
 | `enabled-modules` | The checkout's enrollment, chosen modules, every enabled module with the reason, and freshness |
-| `describe-module` | What a module allows: commands and packages, domains, sockets, paths, excluded commands, env, store unmasking, and the modules its `requires` would also enable |
+| `describe-module` | What a module allows: domains, sockets, devices, paths, excluded commands, env, and the modules its `requires` would also enable |
 | `declined-modules` | The user's recorded refusals for this checkout, or whether one module is declined |
 | `request-module` | Prompt the user to enable a module, with the agent's reason and the module's grants |
 
@@ -224,7 +220,7 @@ relay that restart to the user.
 On "decline" the refusal goes into the binding file under `declined`, with
 the time and the reason; the binding file is write-guarded, so an agent
 cannot erase it. "Not now", a dismissed dialog, and a prompt left
-unanswered for fifteen minutes record nothing. Choosing the module with
+unanswered for 24 hours record nothing. Choosing the module with
 `enroll` or `add`, or running `undecline`, withdraws a refusal.
 
 The tools go through Claude Code's usual permission check for MCP
@@ -258,9 +254,9 @@ uses `:tmpdir` and the stable runtime parent, so different launches carry
 identical definitions. Per-run Emacs sockets are enforced by Landlock
 without becoming part of the persistent named profile.
 The project settings also retain `SANDBOX_RUNTIME=1` and the enrolled
-root and composed `PATH`, so resumed commands use the declared tooling,
-GitHub credential broker and checkout SSH configuration. Tokens and per-process environment values stay out
-of the project settings.
+root, so resumed commands use the checkout SSH configuration. Commands
+run with the PATH Codex was launched with. Tokens and per-process
+environment values stay out of the project settings.
 An unenrolled nested repository or registered Git worktree inherits its
 enclosing/primary checkout's Codex enrollment. A local binding, including
 abandonment, takes precedence. The worktree keeps no copied binding to
@@ -291,7 +287,7 @@ tree produces a warning and must not block a new agent launch.
 Native runtimes are retained for the boot lifetime: shared-server threads
 can outlive their launcher, so launcher PID death cannot authorize deleting
 their policy, bridge or scratch directory.
-Filesystem read/write grants, store masks, and write guards map into
+Filesystem read/write grants and write guards map into
 native filesystem rules. The profile extends `:workspace`, preserving
 Codex's metadata guards. A chosen module can set `allowGit = true` to
 override the `.git` write guard for normal repository operations. This
@@ -304,17 +300,16 @@ The profile replaces the ambient `/tmp` write grant
 with the run's private scratch directory. The policy and wrapper
 directory stay read-only to commands. Allowed and denied domains map
 to the native network proxy, which is explicitly enabled; an empty
-allowlist disables command networking. The environment pins the
-composed PATH and grants for each command. `TMPDIR` and zsh's
+allowlist disables command networking. The environment carries the
+grants for each command. `TMPDIR` and zsh's
 `TMPPREFIX` point into the private scratch directory, including for
 heredoc temporary files. Login shells and shell
 snapshots are disabled so startup files and old proxy environments do
 not replace those grants.
 
-The Codex module includes `procps` on its composed PATH: the pid-managed
-shared server invokes `ps` after spawning its child to record process
-identity. This dependency is needed even though the trusted parent runs
-outside the command sandbox.
+The pid-managed shared server of Codex invokes `ps` after spawning its
+child to record process identity, so `ps` must be on the PATH Codex is
+launched with.
 
 The per-run `bwrap` entry point forwards native capability probes and
 recognizes the final `--apply-seccomp-then-exec` stage. It leaves
@@ -369,7 +364,9 @@ launch refuses to execute. User configuration must not select the older
 precedence over permission profiles.
 
 OpenCode continues to run whole under srt, including its MCP children.
-The following srt details describe that backend.
+The following srt details describe that backend. The section "Polyfill
+chains" plans a backend that sandboxes OpenCode's shell commands
+instead.
 
 The run composes the checkout's chosen modules, `baseModules` and the
 agent's modules at each launch, so a whole agent never runs stale
@@ -390,20 +387,13 @@ the Claude Code fragment:
   binding file, the old binding file path, the index of expiring checkouts) go to
   `denyWrite`, because a whole agent writes files with its built-in tools,
   which no permission rule governs.
-- The composed `PATH`, `SHELL` and `AGENT_SANDBOX_*` variables are set
-  in the agent's environment. With a socket allowlist, the agent itself
+- The composed `SHELL` and `AGENT_SANDBOX_*` variables are set in the
+  agent's environment, which keeps the PATH of the launcher. With a
+  socket allowlist, the agent itself
   starts through the socket shell, so the agent process is narrowed and
   not only the commands it runs.
 - `bwrapPath` names the device wrapper, so modules that list devices
   work for whole agents too.
-
-An agent reads its skills and instructions through home-manager links
-into the store, which no part's closure can list without a dependency
-cycle (the parts are home-manager files themselves). The agents'
-modules therefore set `readStore`, which leaves the store readable
-without the daemon socket and cache `allowNix` grants. A checkout that
-runs a whole agent consequently runs its other modules unmasked as
-well.
 
 The MCP servers a whole agent starts run inside the sandbox with it,
 unlike the MCP servers of Claude Code, which run outside its Bash
@@ -445,13 +435,151 @@ runs its commands under the shim with a closed socket fallback, which
 refuses to run there. The pseudo-terminal relay needs a terminal
 and stays untested.
 
+## Polyfill chains
+
+Status: design, not built. It replaces the whole-agent srt backend of
+OpenCode described above.
+
+### Why
+
+Running OpenCode whole under srt has two problems.
+
+- srt's settings file rejects patterns that Claude Code accepts from
+  the same modules: `*` (the `internet` module) and a wildcard inside a
+  label (`productionresultssa*.blob.core.windows.net`, the `github`
+  module). srt then refuses the whole file, so OpenCode cannot start in
+  a checkout enrolled with either module. srt has no allow-all setting;
+  only its library's ask callback can admit a host that no list names.
+- Claude Code and Codex sandbox the commands an agent runs and leave the
+  agent process outside. OpenCode is the only agent sandboxed whole,
+  which is also why `run` relays the Emacs MCP bridge and owns a
+  pseudo-terminal.
+
+OpenCode has no sandbox for the shell commands it runs (the `sandbox`
+settings in its bundle belong to the Claude Agent SDK it includes). In
+this design OpenCode runs outside the sandbox, like Claude Code and
+Codex, and agent-sandbox supplies the step Claude Code performs with the
+srt library it embeds: starting srt around each shell command.
+
+### Polyfills and chains
+
+A polyfill supplies a capability that an environment lacks, behind the
+interface its callers already use, so the callers need no change. The
+capabilities here are sandboxing that a program's callers do not
+provide: srt around a shell command, Landlock's socket restriction, and
+device nodes inside a sandbox. Each polyfill is installed under the
+name of the program whose callers lack the capability (`bash`,
+`bwrap`). It changes the execution context and then executes the next
+program. A polyfill chain is an ordered list of polyfills that ends in
+the real program. agent-sandbox builds two chains:
+
+| Chain | Stands in for | The caller finds it through | Steps |
+|---|---|---|---|
+| bash chain | `bash` | `SHELL`; OpenCode falls back to `bash` on `PATH` | OpenCode: srt, socket restriction, bash. Claude Code: socket restriction, bash |
+| bwrap chain | `bwrap` | `PATH` for Claude Code; `bwrapPath` for the srt step | devices, bwrap |
+
+Each file of a chain that a caller runs is named `bash` or `bwrap`.
+Claude Code runs Bash commands in `$SHELL` only when its file name is
+`bash` or `zsh`, OpenCode accepts a `SHELL` whose name it recognizes,
+and srt finds `bwrap` by name.
+
+The chains connect for OpenCode: the srt step of the bash chain starts
+srt, srt runs the bwrap chain to build the sandbox, and the rest of the
+bash chain runs inside that sandbox. For Claude Code, the srt it embeds
+takes the place of the srt step and runs before the bash chain.
+
+No step detects whether it already runs inside a sandbox in order to
+decide which rules to load. Each chain is declared per agent, and a step
+that needs rules is given them.
+
+### The steps
+
+- **srt.** A compiled entry point and a Node program that drives srt
+  through its library (`SandboxManager.initialize` and
+  `wrapWithSandbox`). It always starts srt, with the rules file the CLI
+  composed for the checkout, and fails when srt cannot start, including
+  inside another sandbox where nested bubblewrap is refused. Its ask
+  callback answers `true` only when the checkout grants `*`. srt's deny
+  list, allow list and resolved-address check apply as before, so
+  loopback, private, link-local and metadata addresses stay unreachable
+  except for IP literals the rules list. srt is a Node package
+  (`engines.node >= 22.12.0`), so the program runs on Node, not on the
+  Bun that OpenCode embeds. It passes the bwrap chain to srt as
+  `bwrapPath`.
+- **Socket restriction.** Today's socket shell (`socketShell` in the
+  module), renamed. Inside srt it runs the command under `landlock-shim`
+  with the composed socket list and keeps its handling of srt's relay
+  preamble. In the OpenCode chain the srt step calls it with the list
+  from the rules file. As Claude Code's `SHELL` it also serves the
+  commands Claude Code runs outside its sandbox (excluded and
+  sandbox-disabled commands), so there it still checks
+  `SANDBOX_RUNTIME`. That check only chooses between narrowing and
+  passing through, and both use the rules Claude Code applied from the
+  checkout's settings.
+- **Devices.** Today's `bwrap` wrapper, renamed. It reads the composed
+  device list and inserts `--dev-bind-try` for each node after the first
+  `--dev /dev`. srt's settings have no device field, so device grants
+  are srt configuration that this step carries out.
+
+The steps are compiled, as `landlock-shim` is, so no shell command
+starts Python. The CLI keeps its role at enroll and sync time.
+
+### Rules
+
+The CLI composes the checkout's modules as it does now and writes:
+
+- Claude Code's rules into `.claude/settings.local.json`, as now.
+- The rules of OpenCode's shell commands into the
+  `.agent-sandbox/` directory, write-guarded like the other enrollment files.
+  When writing them for srt it removes `*` from `allowedDomains` and
+  records that the checkout grants it, for the ask callback. A wildcard
+  inside a label becomes a leading wildcard over the rest of the name:
+  `productionresultssa*.blob.core.windows.net` becomes
+  `*.blob.core.windows.net`. Widening a deny entry the same way only
+  denies more. Port suffixes are kept.
+
+### OpenCode outside the sandbox
+
+- The `opencode` command sets `SHELL` to the bash chain and puts it
+  first on `PATH`. It no longer runs `agent-sandbox run`.
+- OpenCode's file tools are gated by OpenCode's permission rules and the
+  consent plugin, with deny rules for the files the baseline guards, as
+  Claude Code's file tools are gated by its permission rules.
+- OpenCode starts its MCP servers outside the sandbox, as Claude Code
+  does, so the Emacs MCP relay of `run` is not needed for it.
+- The model APIs and local model servers, such as
+  `127.0.0.2:<port>` for ch-local-llms' Strata servers, are reached from
+  the OpenCode process. The `opencode` module stops granting them.
+
+`agent-sandbox run`, the `srt` backend of `agents.<name>.backend` and
+the sandbox grants of the `opencode` module go away once no agent uses
+them. Codex keeps its native backend.
+
+### Testing
+
+The `agent-sandbox-agents` check runs real OpenCode against the mock
+model with the bash chain, and the shell probes it runs for Codex:
+workspace and scratch writes, write guards, allowed and denied hosts
+(including a checkout that grants `*`), allowed and denied sockets, and
+refusal when srt cannot start. A Claude Code probe checks that an
+excluded command still passes through the socket-restriction step
+unnarrowed.
+
+### Open questions
+
+- OpenCode's acceptance of a `SHELL` named `bash` is read from its
+  bundled code, not yet tested.
+- The cost of starting Node for each shell command, to be measured
+  before the bash chain replaces `run`.
+
 ## Trusted executables
 
 A trusted executable is a program that a sandboxed command runs outside
 Claude Code's sandbox. The home-manager option
 `trustedExecutables.<name>` declares the program, and a sandbox module
-grants it by listing the name in the module's `trustedExecutables`. A
-checkout that chooses the module gets a stub named `<name>` on PATH.
+grants it by listing the name in the module's `trustedExecutables`. The
+home-manager module installs a stub named `<name>` in the profile, and
+a checkout that chooses the module gets the socket the stub speaks to.
 Running the stub runs the program on the other side of a unix socket,
 with stdin, stdout and stderr streamed over that socket.
 
@@ -498,8 +626,8 @@ socket paths into the checkout's settings at enroll time, and
 home-manager configuration does not know.
 
 The grant is the socket. A granting module adds the socket to its
-`allowUnixSockets`, so the composer's Landlock narrowing admits it, and
-adds the stub to its farm. The stub is a compiled wrapper around
+`allowUnixSockets`, so the composer's Landlock narrowing admits it.
+The stub is a compiled wrapper around
 `trusted-exec call`. Any program inside the sandbox that can connect to
 the socket can speak the protocol, so a checkout that does not choose
 the module has no way to reach the program.
@@ -569,10 +697,12 @@ by nobody, and tools that check the ownership of their configuration
 
 ## GitHub keyring credentials
 
-A GitHub module can set `githubKeyring = true`. Its `gh` wrapper obtains
-the active github.com credential through the existing trusted-executable
-broker, then runs the real `gh` inside the sandbox with `GH_TOKEN` in its
-environment. Explicit `GH_TOKEN` or `GITHUB_TOKEN` values take precedence.
+A GitHub module can set `githubKeyring = true`. The home-manager module
+then installs a `gh` wrapper in the profile, and the module's fragment
+sets `AGENT_SANDBOX_GITHUB_KEYRING=1`. Where that variable is set, the
+wrapper obtains the active github.com credential through the
+trusted-executable broker and runs the real `gh` with `GH_TOKEN` in its
+environment. Everywhere else the wrapper runs the real `gh` unchanged. Explicit `GH_TOKEN` or `GITHUB_TOKEN` values take precedence.
 The token is never written into the store, enrollment state, or native
 policy files. `gh --version`, help, and completion do not need the broker.
 
@@ -604,7 +734,7 @@ The source path for the selected route is:
 2. Our `codex-bwrap` entry point loads the protected native runtime policy.
    `bwrap_command` applies the checkout's declared command environment after
    the native launcher's environment options, before starting the shell.
-3. The selected module's `gh` wrapper calls the fixed broker with stdin
+3. The `gh` wrapper of the profile calls the fixed broker with stdin
    redirected from `/dev/null`, preserving Git's credential request for gh.
 4. `trusted-exec` crosses only the explicitly granted Unix socket. The host
    program runs `gh auth token --hostname github.com` with the user's gh config
@@ -619,17 +749,18 @@ therefore carry definitions for multiple clones without combining their
 grants under one name. Inherited worktrees continue to resolve their primary
 checkout's module selection.
 
-`sync` also updates matching, user-owned native runtime helpers. This repairs
-cached command routing in existing chats at the next command boundary. The
-filesystem and network policies continue to enforce the session's grants;
-an older store mask that excludes the new tool closure requires a fresh
-native policy context. Runtime updates never contain credentials.
+`sync` also updates matching, user-owned native runtime helpers. This
+updates the command environment and socket grants of existing chats at
+the next command boundary. The filesystem and network policies continue
+to enforce the session's grants. Runtime updates never contain
+credentials.
 
 `checks.x86_64-linux.github-keyring-vm` boots a NixOS VM with real gh,
 GNOME Keyring/Secret Service, a disposable token, and a VM-local HTTPS GitHub
-endpoint. It reproduces stale credential lookup in a real Codex thread,
-repairs it with `sync` without restarting the daemon or thread, and verifies
-that another clone cannot reach either the broker or session bus. It also
+endpoint. It runs the credential route in a real Codex thread, checks
+that the thread keeps the route across a `sync` without restarting the
+daemon or thread, and verifies that another clone cannot reach either
+the broker or session bus. It also
 checks explicit token precedence and absence of credentials from enrollment
 files. The test uses the workstation's latest-kernel posture because scoped
 Unix sockets require Landlock ABI 9.
@@ -640,26 +771,20 @@ Unix sockets require Landlock ABI 9.
 {
   ch-ai-workbench.agent-sandbox = {
     enable = true;
-    runtime.claudePackage = pkgs.claude-code;
     modules = {
       git = {
         description = "git over https and ssh to GitHub";
         allowGit = true;
-        toolset = [ pkgs.git pkgs.openssh ];
         allowedDomains = [ "github.com" "*.github.com" ];
       };
       github = {
         requires = [ "git" ];
-        toolset = [ pkgs.gh ];
+        githubKeyring = true;
         allowedDomains = [ "*.githubusercontent.com" ];
       };
-      python = {
-        toolset = [ pkgs.python3 pkgs.ruff ];
-        allowedDomains = [ "pypi.org" "files.pythonhosted.org" ];
-      };
+      python.allowedDomains = [ "pypi.org" "files.pythonhosted.org" ];
       nix = {
         allowNix = true;
-        toolset = [ pkgs.nix ];
         allowedDomains = [ "*.nixos.org" ];
       };
     };
@@ -734,25 +859,27 @@ auto-sync); the design is correct without it.
   both writable and executable (an agent copies a readable file in and
   runs it), and `no_new_privs` already neutralizes setuid. The barriers
   that hold, the ones a copy cannot defeat, are network isolation, the
-  read mask, and the write scope.
-- On non-NixOS hosts the store mask governs the nix side only; system
-  directories like `/usr/bin` remain. The closed-world property is a
-  NixOS property.
-- A checkout that chooses a module with `allowNix` necessarily leaves
-  the store unmasked for all its modules: an unmasked store makes every
-  installed tool reachable.
+  unix-socket allowlist, and the write scope.
+- Modules do not limit which programs a sandboxed command can run:
+  every program in the store and on the user's PATH is readable and
+  runnable. What a module withholds is reach: network domains, sockets,
+  writable paths and devices.
 - Device nodes: Claude Code builds every sandbox with its filesystem
   binds first and `--dev /dev` after them, which mounts a fresh `/dev`
   holding only `null`, `zero`, `random`, `tty` and a few others. It
   binds `allowRead` and `allowWrite` paths without device access. A
   device node such as a GPU's `/dev/dri/renderD128` therefore enters
-  the sandbox through the base part's `bwrap` wrapper, which every
-  enrollment's PATH finds ahead of the real bubblewrap. The wrapper
+  the sandbox through the `bwrap` wrapper that the home-manager module
+  installs in the profile with priority over the real bubblewrap. The
+  wrapper
   reads the composed `devices` patterns from
   `AGENT_SANDBOX_DEVICES`, expands them as shell globs when each
   sandbox is built, and inserts `--dev-bind-try NODE NODE` for every
   matching character or block device right after the first
-  `--dev /dev`. Then it execs the next `bwrap` on PATH. A match that is
+  `--dev /dev`. Then it execs the real bwrap, which is the next `bwrap`
+  on PATH or, when no other one is there, the bubblewrap package.
+  Outside an enrolled session, with neither `AGENT_SANDBOX_ROOT` nor a
+  device list set, it execs the real bwrap unchanged. A match that is
   a symlink binds the device it resolves to, at the path of that device.
   This is how a module names one USB device: libusb opens it at
   `/dev/bus/usb/BBB/DDD`, a path that changes whenever the device
@@ -771,7 +898,6 @@ auto-sync); the design is correct without it.
 - Fragment size is bounded: the rules are passed through the exec
   environment, which fails around 128KB. The CLI refuses a composition
   past 100KB, and a part's build fails if that part alone is past it.
-  Keep toolsets lean.
 
 ## Implementation notes
 
@@ -779,13 +905,12 @@ auto-sync); the design is correct without it.
   `unittest`). The three-way merge wants real data handling and unit
   tests; no dependency tail is the point. Packaged with
   `buildPythonApplication` (pyproject/setuptools).
-- **Module**: the base part and one part per sandbox module are built
-  at generation time (`writeClosure` to JSON via an inline python
-  builder) and placed behind stable `$XDG_CONFIG_HOME` paths, named by
-  `registry.json`; per-module bin farms are `buildEnv`s referenced by
-  exact store path inside parts, so each enrolled checkout runs one
-  consistent closure generation (stable-path indirection would tear
-  live sessions at switch).
+- **Module**: the base part and one part per sandbox module are JSON
+  files built at generation time and placed behind stable
+  `$XDG_CONFIG_HOME` paths, which `registry.json` names. The build of
+  each module part fails when an escape hatch sets a generated key or
+  the part is past the size limit. The wrappers, the stubs and the
+  sandbox tools are in `home.packages`.
 - **Composition** lives in the CLI (`compose.py`), because the set of
   modules is chosen per checkout after the parts are built. The
   composer is the only place the fail-closed keys are written.
@@ -799,10 +924,8 @@ auto-sync); the design is correct without it.
 - **MCP server** (`mcp.py`): JSON-RPC over stdio, stdlib only. A reader
   thread queues incoming messages, so a call waiting on a prompt still
   sees a cancellation of that call and the client's elicitation response;
-  other requests that arrive meanwhile are served after it. Parts carry
-  `packages` and `commands` (the farm's `bin` entries, wrapper
-  internals excluded) for `describe-module` and the prompt.
-- Behavior against the real Claude Code sandbox (mask semantics, size
+  other requests that arrive meanwhile are served after it.
+- Behavior against the real Claude Code sandbox (size
   ceiling, env delivery, permission-save co-ownership) was established
   empirically on 2026-08-22 and is documented in the module's header
   comment; re-verify against the live binary when Claude Code's
@@ -818,8 +941,8 @@ beside the plugin and shim builds. The merge engine and the composer
 are the correctness core: any change to `merge.py` needs a test for the
 affected rule (domain invariant, ad-hoc persistence, removal asymmetry,
 scalar authority, pruning, idempotence), and any change to `compose.py`
-needs one in `tests/test_compose.py` (unions, masking, PATH order,
-`requires` and `baseModules`, socket narrowing, the device list,
+needs one in `tests/test_compose.py` (unions, the env the fragment
+sets, `requires` and `baseModules`, socket narrowing, the device list,
 conflicts, the size limit). `checks.<system>.agent-sandbox-compose` runs the CLI
 against the parts a home-manager configuration really builds.
 
@@ -922,9 +1045,8 @@ scratch directory retain the thread's enrolled policy cwd.
 
 Older immutable launchers also read the runtime policy's `landlock` entry.
 Sync points it at `codex-socket-boundary`, so moved chats can be repaired
-without replacing their captured PATH or restarting them. This entry runs
+without restarting them. This entry runs
 after Codex has mounted its native filesystem restrictions. It requires the
 new workspace root to be writable while both enrollment files reside on
 read-only mounts (`statvfs`, not chmod), then selects that clone's socket
-list. The native socket boundary belongs to the base closure so masked-store
-enrollments can execute it too. No old-clone socket list is expanded.
+list. No old-clone socket list is expanded.

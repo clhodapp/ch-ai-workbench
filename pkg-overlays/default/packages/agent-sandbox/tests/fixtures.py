@@ -6,18 +6,13 @@ import json
 from pathlib import Path
 
 BASE = {
-    "closure": ["/nix/store/bbb-base"],
-    "pathFirst": ["/nix/store/ssh-wrapper/bin"],
-    "pathLast": ["/nix/store/base-farm/bin", "/nix/store/bwrap/bin"],
     "shell": "/nix/store/bash/bin/bash",
     "socketShell": "/nix/store/agent-sandbox-socket-shell",
 }
 
 WORK = {
     "description": "the work tools",
-    "masked": True,
-    "closure": ["/nix/store/aaa-hello"],
-    "path": ["/nix/store/work-farm/bin"],
+    "extraAllowRead": ["/etc/work"],
 }
 
 # What composing just WORK yields, before the CLI adds the checkout root.
@@ -26,14 +21,9 @@ WORK_FRAGMENT = {
         "enabled": True,
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
-        "filesystem": {
-            "denyRead": ["/nix/store"],
-            "allowRead": ["/nix/store/aaa-hello", "/nix/store/bbb-base"],
-        },
+        "filesystem": {"allowRead": ["/etc/work"]},
     },
     "env": {
-        "PATH": "/nix/store/ssh-wrapper/bin:/nix/store/work-farm/bin"
-        ":/nix/store/base-farm/bin:/nix/store/bwrap/bin",
         "SHELL": "/nix/store/bash/bin/bash",
         "AGENT_SANDBOX_DEVICES": "",
     },

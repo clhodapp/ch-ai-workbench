@@ -14,12 +14,7 @@ from agent_sandbox.files import ToolError, read_json
 
 
 def part(name, **grants):
-    return {
-        "masked": True,
-        "closure": [f"/nix/store/{name}-dep"],
-        "path": [f"/nix/store/{name}-farm/bin"],
-        **grants,
-    }
+    return {"description": f"the {name} tools", **grants}
 
 
 class ComposeTest(unittest.TestCase):
@@ -34,6 +29,13 @@ class ComposeTest(unittest.TestCase):
 
     def test_single_module(self):
         self.assertEqual(self.compose({"work": WORK}, ["work"]), WORK_FRAGMENT)
+
+    def test_fragment_sets_no_path_and_no_read_mask(self):
+        # Sandboxed commands keep the PATH of the Claude Code process,
+        # and the store stays readable.
+        fragment = self.compose({"work": WORK, "a": part("a")}, ["work", "a"])
+        self.assertNotIn("PATH", fragment["env"])
+        self.assertNotIn("denyRead", fragment["sandbox"]["filesystem"])
 
     def test_local_binding_is_an_opt_in_composed_grant(self):
         modules = {"plain": part("plain"), "no": part("no", allowLocalBinding=False),
@@ -51,7 +53,7 @@ class ComposeTest(unittest.TestCase):
         opened = self.compose(modules, ["work", "internet"])
         self.assertNotIn("*", restricted["sandbox"].get("network", {}).get("allowedDomains", []))
         self.assertIn("*", opened["sandbox"]["network"]["allowedDomains"])
-        self.assertEqual(opened["sandbox"]["filesystem"]["denyRead"], restricted["sandbox"]["filesystem"]["denyRead"])
+        self.assertEqual(opened["sandbox"]["filesystem"]["allowRead"], restricted["sandbox"]["filesystem"]["allowRead"])
         self.assertEqual(opened["sandbox"]["filesystem"]["allowWrite"], restricted["sandbox"]["filesystem"]["allowWrite"])
         self.assertFalse(opened["sandbox"]["allowUnsandboxedCommands"])
 
@@ -71,49 +73,32 @@ class ComposeTest(unittest.TestCase):
         self.assertNotIn("deniedDomains", fragment["sandbox"]["network"])
         self.assertNotIn("excludedCommands", fragment["sandbox"])
 
-    def test_closures_union_into_sorted_allow_read(self):
+    def test_extra_allow_read_unions_across_modules(self):
         fragment = self.compose(
-            {"b": part("b", extraAllowRead=["/etc/extra"]), "a": part("a")}, ["a", "b"]
+            {"b": part("b", extraAllowRead=["/etc/b", "/etc/shared"]), "a": part("a", extraAllowRead=["/etc/shared"])},
+            ["a", "b"],
         )
-        self.assertEqual(
-            fragment["sandbox"]["filesystem"]["allowRead"],
-            [
-                "/nix/store/a-dep",
-                "/nix/store/b-dep",
-                "/nix/store/bbb-base",
-                "/etc/extra",
-            ],
-        )
+        self.assertEqual(fragment["sandbox"]["filesystem"]["allowRead"], ["/etc/shared", "/etc/b"])
 
-    def test_path_is_wrapper_then_modules_by_name_then_base(self):
-        fragment = self.compose({"zed": part("zed"), "alpha": part("alpha")}, ["zed", "alpha"])
-        self.assertEqual(
-            fragment["env"]["PATH"].split(":"),
-            [
-                "/nix/store/ssh-wrapper/bin",
-                "/nix/store/alpha-farm/bin",
-                "/nix/store/zed-farm/bin",
-                "/nix/store/base-farm/bin",
-                "/nix/store/bwrap/bin",
-            ],
-        )
+    def test_no_read_grants_leave_the_filesystem_key_out(self):
+        fragment = self.compose({"a": part("a")}, ["a"])
+        self.assertNotIn("filesystem", fragment["sandbox"])
 
-    def test_one_unmasked_module_unmasks_the_store(self):
+    def test_nix_grants_are_ordinary_write_and_socket_grants(self):
         fragment = self.compose(
             {
                 "work": WORK,
                 "nix": part(
                     "nix",
-                    masked=False,
                     allowWrite=["/home/u/.cache/nix"],
+                    allowUnixSockets=["/nix/var/nix/daemon-socket/socket"],
                 ),
             },
             ["work", "nix"],
         )
         fs = fragment["sandbox"]["filesystem"]
-        self.assertNotIn("denyRead", fs)
-        self.assertNotIn("allowRead", fs)
-        self.assertEqual(fs["allowWrite"], ["/home/u/.cache/nix"])
+        self.assertEqual(fs, {"allowRead": ["/etc/work"], "allowWrite": ["/home/u/.cache/nix"]})
+        self.assertEqual(fragment["sandbox"]["network"]["allowUnixSockets"], ["/nix/var/nix/daemon-socket/socket"])
 
     def test_requires_and_base_modules_are_resolved(self):
         fragment = self.compose(
@@ -129,13 +114,18 @@ class ComposeTest(unittest.TestCase):
             sorted(fragment["sandbox"]["network"]["allowedDomains"]),
             ["*.anthropic.com", "github.com"],
         )
-        self.assertIn("/nix/store/git-farm/bin", fragment["env"]["PATH"])
 
     def test_requires_cycle_terminates(self):
         fragment = self.compose(
-            {"a": part("a", requires=["b"]), "b": part("b", requires=["a"])}, ["a"]
+            {
+                "a": part("a", requires=["b"], allowedDomains=["a.example"]),
+                "b": part("b", requires=["a"], allowedDomains=["b.example"]),
+            },
+            ["a"],
         )
-        self.assertIn("/nix/store/b-farm/bin", fragment["env"]["PATH"])
+        self.assertEqual(
+            sorted(fragment["sandbox"]["network"]["allowedDomains"]), ["a.example", "b.example"]
+        )
 
     def test_unknown_required_module_is_an_error(self):
         with self.assertRaisesRegex(ToolError, "unknown sandbox module"):
@@ -239,8 +229,7 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(fragment["hooks"]["PreToolUse"], [hook, other])
 
     def test_oversized_fragment_is_an_error(self):
-        huge = part("huge")
-        huge["closure"] = [f"/nix/store/{i:032d}-dep" for i in range(3000)]
+        huge = part("huge", extraAllowRead=[f"/srv/{i:032d}" for i in range(3000)])
         with self.assertRaisesRegex(ToolError, "E2BIG"):
             self.compose({"huge": huge}, ["huge"])
 

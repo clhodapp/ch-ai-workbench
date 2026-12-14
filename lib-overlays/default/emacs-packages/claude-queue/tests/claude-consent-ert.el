@@ -115,6 +115,48 @@ withdraws it and tolerates its absence."
       (should-not (file-exists-p file))
       (claude-consent-remove-handler))))
 
+(ert-deftest claude-consent-remove-handler-keeps-another-process ()
+  "A daemon exiting after a rotation leaves the new daemon registered."
+  (claude-consent-ert--with-spool
+    (let ((file (claude-consent-register-handler)))
+      (claude-consent--write-json
+       file `((name . "emacs") (pid . ,(1+ (emacs-pid))) (created . 1)))
+      (claude-consent-remove-handler)
+      (should (file-exists-p file))
+      (should (equal (alist-get 'pid (claude-consent--read-json file))
+                     (1+ (emacs-pid)))))))
+
+(ert-deftest claude-consent-restore-handler ()
+  "A deleted registration is written again for this process; a
+registration of another process is left alone."
+  (claude-consent-ert--with-spool
+    (let ((file (claude-consent-register-handler)))
+      (delete-file file)
+      (claude-consent--restore-handler)
+      (should (equal (alist-get 'pid (claude-consent--read-json file))
+                     (emacs-pid)))
+      (claude-consent--write-json
+       file `((name . "emacs") (pid . ,(1+ (emacs-pid))) (created . 1)))
+      (claude-consent--restore-handler)
+      (should (equal (alist-get 'pid (claude-consent--read-json file))
+                     (1+ (emacs-pid)))))))
+
+(ert-deftest claude-consent-mode-watches-handlers ()
+  "The mode watches the handlers directory and removes both watches
+before withdrawing, so turning it off leaves no registration."
+  (claude-consent-ert--with-spool
+    (let ((global-mode-string nil))
+      (unwind-protect
+          (progn
+            (claude-consent-mode 1)
+            (should claude-consent-mode)
+            (should claude-consent--handler-watch)
+            (should (file-exists-p (claude-consent--handler-file))))
+        (claude-consent-mode -1))
+      (should-not claude-consent--handler-watch)
+      (should-not claude-consent--watch)
+      (should-not (file-exists-p (claude-consent--handler-file))))))
+
 ;;; Pending requests
 
 (ert-deftest claude-consent-pending-prunes-stale ()
@@ -148,6 +190,24 @@ withdraws it and tolerates its absence."
                    (expand-file-name "dead-1.json"
                                      (claude-consent--subdirectory "pending"))))
       (should-not (file-exists-p (claude-consent--answer-file "dead-1"))))))
+
+(ert-deftest claude-consent-pending-skips-answered ()
+  "A stored request whose answer is written stays in the spool for its
+asker but leaves the list."
+  (claude-consent-ert--with-spool
+    (claude-consent-ert--spool-request
+     (claude-consent-ert--request "stored-1" "abcd1234-rest"
+                                  '(mode . "stored") '(pid . :null)))
+    (claude-consent-ert--spool-request
+     (claude-consent-ert--request "live-1" "abcd1234-rest"))
+    (claude-consent--deliver (car (claude-consent-pending-requests)) "allow")
+    (should (equal (mapcar (lambda (r) (alist-get 'id r))
+                           (claude-consent-pending-requests))
+                   '("live-1")))
+    (should (file-exists-p
+             (expand-file-name "stored-1.json"
+                               (claude-consent--subdirectory "pending"))))
+    (should (file-exists-p (claude-consent--answer-file "stored-1")))))
 
 (ert-deftest claude-consent-pending-count-by-prefix ()
   (claude-consent-ert--with-spool
@@ -283,6 +343,26 @@ say) renders its question and options without tool sections."
     (should (equal (aref columns 2) "Write outside territory"))
     (should (string-match-p "s\\'" (aref columns 3)))
     (should (equal (aref columns 4) "/elsewhere/file"))))
+
+(ert-deftest claude-consent-list-point-stays-on-rows ()
+  (let ((requests (list (claude-consent-ert--request "r1" "aaaa1111-uuid")
+                        (claude-consent-ert--request "r2" "bbbb2222-uuid"))))
+    (with-temp-buffer
+      (claude-consent-list-mode)
+      (should (memq #'claude-consent--stay-on-rows post-command-hook))
+      (setq tabulated-list-entries (claude-consent--list-entries requests))
+      (tabulated-list-print)
+      (goto-char (point-max))
+      (should-not (tabulated-list-get-id))
+      (claude-consent--stay-on-rows)
+      (should (equal (alist-get 'id (tabulated-list-get-id)) "r2"))
+      (goto-char (point-min))
+      (claude-consent--stay-on-rows)
+      (should (equal (alist-get 'id (tabulated-list-get-id)) "r1"))
+      (setq tabulated-list-entries nil)
+      (tabulated-list-print)
+      (claude-consent--stay-on-rows)
+      (should (bobp)))))
 
 (provide 'claude-consent-ert)
 ;;; claude-consent-ert.el ends here

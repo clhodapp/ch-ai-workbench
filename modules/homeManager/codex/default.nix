@@ -280,20 +280,12 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       (lib.optionalAttrs (options.ch-ai-workbench ? agent-sandbox) {
-        # What Codex itself needs inside a checkout's sandbox: its
-        # package, CODEX_HOME (its sessions, logs and config.toml), OpenAI's
-        # hosts for the API and for ChatGPT sign-in, and the store, where
-        # its skills and AGENTS.md are linked.
+        # What Codex needs inside a checkout's sandbox: CODEX_HOME (its
+        # sessions, logs and config.toml) and OpenAI's hosts for the API
+        # and for ChatGPT sign-in.
         ch-ai-workbench.agent-sandbox = lib.mkIf config.ch-ai-workbench.agent-sandbox.enable {
           modules.codex = {
-            description = "Codex itself: its package, CODEX_HOME and OpenAI's hosts";
-            # The pid-managed shared server invokes ps to record the
-            # identity of its child after spawning it.
-            toolset = [
-              cfg.package
-              pkgs.procps
-            ];
-            readStore = true;
+            description = "Codex itself: CODEX_HOME and OpenAI's hosts";
             allowWrite = [ codexHome ];
             allowedDomains = [
               "api.openai.com"

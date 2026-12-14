@@ -71,9 +71,9 @@ configuration layer named by `OPENCODE_CONFIG`, so the
 `opencode.json` file stays untouched.
 
 **agent-sandbox configures Claude Code's sandbox.** It declares named
-sandbox modules, each saying what one kind of tooling needs (a closed
-toolset from Nix closures, plus its domains, sockets and writable
-paths). A checkout opts into the set of modules its work needs by
+sandbox modules, each saying what one kind of tooling needs: its
+domains, sockets, writable paths and devices. Sandboxed commands run
+with the user's PATH. A checkout opts into the set of modules its work needs by
 enrollment, and the set is composed into the CLI's native sandbox
 rules. Claude Code enforces the rules and Nix authors the
 configuration. Codex receives a native permission profile from the same
@@ -124,7 +124,7 @@ plugin. Each agent's part is switched on separately with
   #   ch-ai-workbench.gptel.enable = true;     # gptel, plus .backend/.model
   #   ch-ai-workbench.claude.enable = true;    # Claude Code in Emacs; needs .emacs
   #   ch-ai-workbench.claude-code.enable = true;  # plus .settings, .mcpServers, .acpPackage
-  #   ch-ai-workbench.agent-sandbox.enable = true;  # plus .runtime.claudePackage and .modules
+  #   ch-ai-workbench.agent-sandbox.enable = true;  # plus .modules
   #   ch-ai-workbench.emacs-integration.enable = true;  # the Emacs MCP server, skills and agent-shell for every agent
   #   ch-ai-workbench.opencode.enable = true;  # OpenCode on Baseten and Fireworks; plus .package, .settings and .providers
   #   ch-ai-workbench.codex.enable = true;  # set .package, and .acpPackage for agent-shell
@@ -158,7 +158,10 @@ Design notes live under [`docs/development/`](docs/development/):
 [`agent-elisp-isolation.md`](docs/development/agent-elisp-isolation.md)
 is the design for running agent elisp in a sandboxed child Emacs that
 holds only copies of buffer text, instead of gating it in the live
-session.
+session. [`bot-identities.md`](docs/development/bot-identities.md) proposes
+a second dimension of the sandbox system, which is the bot identity that a
+checkout assumes. A proxy that holds the credentials of the person mints
+short-lived credentials for the accounts of the bot.
 
 ## Binary cache
 

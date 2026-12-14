@@ -96,6 +96,12 @@ most of the codebase. Write for that person.
 - No "grows" for a system gaining a capability or a person adding a
   feature. Say what happens: "if we add a title hook to ghostel",
   "once the parser handles nested lists".
+- Write in passive voice when it does not matter who or what performs
+  the action, or when the thing acted on is the topic, even where
+  another instruction asks for active voice. Do not write as if a thing
+  moves, grows, waits or wants just to avoid passive voice or to hide
+  who acts: write "X is evaluated because Y imports it", not "X rides
+  Y". When a person or AI agent acts, name them or use "I" or "you".
 - No "a home", "the home", or "homes" for a home-manager configuration.
   Write "a home-manager configuration", or "the home-manager
   configuration inside desktop-2" for one declared inside a machine.

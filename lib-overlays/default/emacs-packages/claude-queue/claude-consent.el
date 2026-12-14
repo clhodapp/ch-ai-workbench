@@ -159,9 +159,12 @@ long as this process is, so a crash needs no cleanup."
   (claude-consent--handler-file))
 
 (defun claude-consent-remove-handler ()
-  "Withdraw this Emacs as an attached answerer."
+  "Withdraw this Emacs as an attached answerer.
+The registration is removed only when it records this process: during
+a daemon rotation the new daemon registers before the old one exits."
   (let ((file (claude-consent--handler-file)))
-    (when (file-exists-p file)
+    (when (equal (alist-get 'pid (claude-consent--read-json file))
+                 (emacs-pid))
       (ignore-errors (delete-file file)))))
 
 ;;; Pending requests
@@ -191,11 +194,15 @@ unparseable files are skipped."
     (when (file-directory-p dir)
       (dolist (file (directory-files dir t "\\.json\\'"))
         (when-let* ((request (claude-consent--read-json file)))
-          (if (not (claude-consent--request-stale-p request))
-              (push request requests)
+          (cond
+           ((claude-consent--request-stale-p request)
             (ignore-errors (delete-file file))
             (when-let* ((id (alist-get 'id request)))
-              (ignore-errors (delete-file (claude-consent--answer-file id))))))))
+              (ignore-errors (delete-file (claude-consent--answer-file id)))))
+           ;; Answered, waiting for its asker to pick the answer up.
+           ((file-exists-p (claude-consent--answer-file
+                            (or (alist-get 'id request) ""))))
+           (t (push request requests))))))
     (seq-sort-by (lambda (request) (or (alist-get 'created request) 0))
                  #'< requests)))
 
@@ -281,7 +288,11 @@ exactly this request and is never replayed -- a re-ask re-escalates."
                (answered . ,(floor (float-time))))
              (when (and text (not (string-blank-p text)))
                `((text . ,text)))))
-    (message "claude-consent: %s -> %s" (claude-consent--title request) value)))
+    (if (equal (alist-get 'mode request) "stored")
+        (message "claude-consent: %s -> %s (applies when %s asks again)"
+                 (claude-consent--title request) value
+                 (or (alist-get 'session_id request) "its asker"))
+      (message "claude-consent: %s -> %s" (claude-consent--title request) value))))
 
 (defun claude-consent--request-here ()
   "The consent request this buffer or line refers to."
@@ -461,7 +472,15 @@ pruned on refresh.
   (setq tabulated-list-sort-key nil)
   (setq-local revert-buffer-function (lambda (&rest _)
                                        (claude-consent--refresh)))
+  (add-hook 'post-command-hook #'claude-consent--stay-on-rows nil t)
   (tabulated-list-init-header))
+
+(defun claude-consent--stay-on-rows ()
+  "Move point from the empty line after the rows onto the last row.
+That line holds no request, so RET there would fail.  A mouse press
+below the rows, or `next-line' from the last row, leaves point on it."
+  (when (and (eobp) (not (bobp)))
+    (forward-line -1)))
 
 (defun claude-consent--list-entries (requests)
   "Rows for the list buffer from REQUESTS."
@@ -496,6 +515,16 @@ pruned on refresh.
 (defvar claude-consent--watch nil
   "Active filenotify descriptor on the pending directory, or nil.")
 
+(defvar claude-consent--handler-watch nil
+  "Active filenotify descriptor on the handlers directory, or nil.")
+
+(defun claude-consent--restore-handler (&rest _)
+  "Register this Emacs again when the handler registration is gone.
+An exiting Emacs running an older `claude-consent-remove-handler'
+deletes the registration whatever process it records."
+  (unless (file-exists-p (claude-consent--handler-file))
+    (claude-consent-register-handler)))
+
 (defvar claude-consent--pending-count 0
   "Pending requests at the last refresh, for the mode-line count.")
 
@@ -523,6 +552,13 @@ pruned on refresh.
         (tabulated-list-print t)))
     (force-mode-line-update t)))
 
+(defun claude-consent--remove-watches ()
+  "Remove the filenotify watches on the spool."
+  (dolist (var '(claude-consent--watch claude-consent--handler-watch))
+    (when (symbol-value var)
+      (ignore-errors (file-notify-rm-watch (symbol-value var)))
+      (set var nil))))
+
 ;;;###autoload
 (define-minor-mode claude-consent-mode
   "Watch the consent spool and answer prompts from Emacs.
@@ -543,6 +579,10 @@ answers for dispatched agents."
                   (file-notify-add-watch
                    (claude-consent--subdirectory "pending")
                    '(change) #'claude-consent--refresh))
+            (setq claude-consent--handler-watch
+                  (file-notify-add-watch
+                   (claude-consent--subdirectory "handlers")
+                   '(change) #'claude-consent--restore-handler))
             (unless global-mode-string
               (setq global-mode-string '("")))
             (unless (memq claude-consent--mode-line-construct global-mode-string)
@@ -552,14 +592,13 @@ answers for dispatched agents."
             (claude-consent--refresh))
         (error
          (setq claude-consent-mode nil)
+         (claude-consent--remove-watches)
          (claude-consent-remove-handler)
          (message "claude-consent: spool unavailable, mode stays off (%s)"
                   (error-message-string err))))
+    (claude-consent--remove-watches)
     (claude-consent-remove-handler)
     (remove-hook 'kill-emacs-hook #'claude-consent-remove-handler)
-    (when claude-consent--watch
-      (ignore-errors (file-notify-rm-watch claude-consent--watch))
-      (setq claude-consent--watch nil))
     (setq global-mode-string
           (delq claude-consent--mode-line-construct global-mode-string))
     (setq claude-consent--pending-count 0)))

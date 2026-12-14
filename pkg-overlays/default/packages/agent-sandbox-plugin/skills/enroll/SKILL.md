@@ -1,5 +1,5 @@
 ---
-description: Enroll this checkout into agent-sandbox modules (nix-declared toolsets and grants per kind of tooling), change which modules it uses, or inspect its sandbox status. Use when asked to sandbox a repo, add or remove a tool from its sandbox, remove its sandbox, check sandbox status, or when sandbox rules in .claude/settings.local.json look stale or surprising.
+description: Enroll this checkout into agent-sandbox modules (nix-declared sandbox grants per kind of tooling), change which modules it uses, or inspect its sandbox status. Use when asked to sandbox a repo, add or remove a tool from its sandbox, remove its sandbox, check sandbox status, or when sandbox rules in .claude/settings.local.json look stale or surprising.
 ---
 
 # agent-sandbox ceremony
@@ -7,7 +7,8 @@ description: Enroll this checkout into agent-sandbox modules (nix-declared tools
 The home-manager configuration of this user declares agent-sandbox
 *modules*.
 Each module says what one kind of tooling needs inside the sandbox: its
-executables, domains, unix sockets and writable paths. A checkout opts
+domains, unix sockets, writable paths and devices. Sandboxed commands
+run with the user's PATH whatever modules are chosen. A checkout opts
 into the set of modules its work needs by *enrollment*, which composes
 them into Claude Code's native sandbox rules through two files: the
 co-owned `.claude/settings.local.json` (tool-owned `sandbox`/`env` keys
@@ -26,7 +27,7 @@ the current directory, or the checkout containing DIR with `-C DIR`.
   printed.
 - `agent-sandbox enroll MODULE...`: bind this checkout to exactly
   these modules (plus the ones every enrollment gets and everything
-  they require). With no modules, only the base toolset.
+  they require). With no modules, only those.
 - `agent-sandbox add MODULE...` and `drop MODULE...`: change the
   set of an enrolled checkout. `add --for day` or `add --for week`
   chooses the modules until that deadline; a systemd user timer drops
@@ -48,16 +49,14 @@ the current directory, or the checkout containing DIR with `-C DIR`.
 An agent working inside the sandbox uses the plugin's MCP tools instead
 of these verbs (`list-modules`, `enabled-modules`, `describe-module`,
 `declined-modules`, `request-module`): from inside the sandbox the
-verbs cannot read the module parts or change the checkout's settings.
+verbs cannot change the checkout's settings.
 `request-module` prompts the user and enables the module only on the
 user's answer.
 
 Facts that prevent wrong conclusions:
 
 - Choose modules from what the project's work uses (its build tool,
-  language toolchain, forge), not from what would be convenient. A
-  module with `allowNix` unmasks the store for the whole checkout, which
-  `list` marks.
+  language toolchain, forge), not from what would be convenient.
 - A session reads its sandbox rules at launch. A change to the
   checkout's modules, including a module expiring, reaches a running
   session only after the user stops it with `/stop` and starts it

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Both sides of a agent-sandbox trusted executable: the stub side
 # (`call`) and the service side (`serve`). The home-manager module wires
-# both: a stub per granted executable on a sandboxed PATH, and a
+# both: a stub per declared executable in the profile, and a
 # socket-activated systemd user service per declared executable. See
 # src/main.rs for the mechanism and src/protocol.rs for the frames. The
 # build runs the integration tests, which drive `call` against `serve`

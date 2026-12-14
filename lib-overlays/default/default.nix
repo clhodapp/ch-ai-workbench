@@ -19,6 +19,11 @@
       # modules `emacs`, `gptel` and `claude` define the bundles.
       initFiles = builtins.mapAttrs (name: _: ./inits + "/${name}") (builtins.readDir ./inits);
 
+      # `{ lib, config, name }` to the entry of the nemacs configuration
+      # `name` declared inside the home-manager configuration `config`,
+      # which the modules of this layer read the editor from.
+      editorOf = import ./editor-of.nix;
+
       # The in-tree Emacs packages this layer adds, as an overlay on the
       # editor's nemacs package set (`final: prev:`), built with its
       # `nemacsBuild`. The nemacs module `emacs` applies it.
@@ -51,6 +56,7 @@
       # The Claude Code hooks a real configuration installs and the
       # checks drive with synthetic payloads: each takes `pkgs` (and
       # what its script calls) and returns the hook as a package.
+      mkClaudeDirenvHook = import ./hooks/claude-direnv-hook.nix;
       mkClaudePrOriginHook = import ./hooks/claude-pr-origin-hook.nix;
       mkClaudePushPrCheckHook = import ./hooks/claude-push-pr-check-hook.nix;
       mkClaudeRedactHook = import ./hooks/claude-redact-hook.nix;

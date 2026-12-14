@@ -33,6 +33,11 @@
     # Emacs, so the dependency is what the thing is.
     ch-emacs-config.url = "github:clhodapp/ch-emacs-config";
 
+    # The editor is a nemacs configuration, and the nemacs modules of
+    # this layer are imported into it. Listing nemacs registers its
+    # module `core`, which every nemacs configuration evaluates.
+    nemacs.url = "github:clhodapp/nemacs";
+
     # Emacs packages consumed as plain sources.
     collab-comments.url = "github:clhodapp/collab-comments";
     collab-comments.flake = false;
@@ -74,6 +79,7 @@
         projects = {
           inherit caisson;
           ch-emacs-config = inputs.ch-emacs-config;
+          nemacs = inputs.nemacs;
           ch-zsh-config = inputs.ch-zsh-config;
           merman-nix = inputs.merman-nix;
           ch-microvm = inputs.ch-microvm;
