@@ -250,10 +250,41 @@
           ];
         }).config.ch-ai-workbench.claude-code.hooks;
 
+      # The directories the direnv hook keeps first in a home-manager
+      # configuration with the claude-code and agent-sandbox modules and
+      # direnv enabled.
+      sandboxPathFirst =
+        (inputs.home-manager.lib.homeManagerConfiguration {
+          inherit pkgs;
+          modules = [
+            self.modules.homeManager.claude-code
+            self.modules.homeManager.agent-sandbox
+            {
+              home.username = "tester";
+              home.homeDirectory = "/home/tester";
+              home.stateVersion = "25.05";
+              programs.direnv.enable = true;
+              ch-ai-workbench.claude-code.enable = true;
+              ch-ai-workbench.agent-sandbox.enable = true;
+              ch-ai-workbench.agent-sandbox.modules.github = {
+                description = "GitHub CLI with keyring credentials";
+                githubKeyring = true;
+              };
+            }
+          ];
+        }).config.ch-ai-workbench.claude-code.direnvPathFirst;
+
       # The hook packages from this layer's library, so the checks
       # below drive the same scripts a real configuration installs.
       claudePushPrCheckHook = workbench.mkClaudePushPrCheckHook { inherit pkgs; };
       claudeDirenvHook = workbench.mkClaudeDirenvHook { inherit pkgs; };
+      # A stand-in for the agent-sandbox wrappers, which the hook keeps
+      # ahead of a development shell's gh.
+      ghWrapperStandIn = pkgs.writeShellScriptBin "gh" "echo wrapper";
+      claudeDirenvHookPathFirst = workbench.mkClaudeDirenvHook {
+        inherit pkgs;
+        pathFirst = [ "${ghWrapperStandIn}/bin" ];
+      };
       claudePrOriginHook = workbench.mkClaudePrOriginHook { inherit pkgs; };
       claudeStackReminderHook = workbench.mkClaudeStackReminderHook { inherit pkgs; };
       claudeRedactHook = workbench.mkClaudeRedactHook { inherit pkgs; };
@@ -1935,6 +1966,72 @@
               touch $out
             '';
 
+        # The agent-sandbox module gives the direnv hook one directory,
+        # holding its ssh and bwrap wrappers and, with a module that
+        # sets githubKeyring, its gh wrapper.
+        agent-sandbox-path-first =
+          assert builtins.length sandboxPathFirst == 1;
+          pkgs.runCommand "agent-sandbox-path-first" { } ''
+            dir=${builtins.head sandboxPathFirst}
+            for tool in ssh bwrap gh; do
+              [ -x "$dir/$tool" ]
+            done
+            grep -q AGENT_SANDBOX_GITHUB_KEYRING "$dir/gh"
+            touch $out
+          '';
+
+        # The hook with a pathFirst directory: a .envrc that puts a
+        # different gh on PATH loads, and the pathFirst directory still
+        # comes first, once, so its gh runs; it stays first after a cd
+        # to a directory without a .envrc, and PATH is otherwise the
+        # one the session started with.
+        claude-direnv-hook-path-first =
+          pkgs.runCommand "claude-direnv-hook-path-first"
+            {
+              nativeBuildInputs = [
+                pkgs.direnv
+                pkgs.jq
+              ];
+            }
+            ''
+              hook=${lib.getExe claudeDirenvHookPathFirst}
+              first=${ghWrapperStandIn}/bin
+              export HOME="$TMPDIR/home" XDG_STATE_HOME="$TMPDIR/state"
+              export XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME"
+              w=$TMPDIR/work env=$TMPDIR/session-env
+              mkdir -p "$w/shell/bin" "$w/plain" "$env"
+              printf '#!/bin/sh\necho shell\n' >"$w/shell/bin/gh"
+              chmod +x "$w/shell/bin/gh"
+              printf 'PATH_add bin\n' >"$w/shell/.envrc"
+              direnv allow "$w/shell"
+              basepath=$PATH
+
+              run() { # event file payload-fields
+                jq -cn --arg e "$1" "{session_id: \"sess-1\", hook_event_name: \$e} + $3" \
+                  | CLAUDE_ENV_FILE="$env/$2" "$hook" >"$TMPDIR/out.json"
+              }
+              in_session() { # runs a command as a Bash command of the session would
+                ( for f in sessionstart cwdchanged filechanged; do
+                    [ -e "$env/$f" ] && eval "$(<"$env/$f")"
+                  done
+                  "$@" )
+              }
+              copies() { in_session printenv PATH | tr ':' '\n' | grep -cxF "$first"; }
+
+              run SessionStart sessionstart "{cwd: \"$w/shell\", source: \"startup\"}"
+              [ "$(in_session printenv PATH | cut -d: -f1)" = "$first" ]
+              [ "$(in_session printenv PATH | cut -d: -f2)" = "$w/shell/bin" ]
+              [ "$(copies)" = 1 ]
+              [ "$(in_session gh)" = wrapper ]
+
+              : >"$env/cwdchanged"; : >"$env/filechanged"
+              run CwdChanged cwdchanged "{cwd: \"$w/plain\", old_cwd: \"$w/shell\", new_cwd: \"$w/plain\"}"
+              [ "$(in_session printenv PATH)" = "$first:$basepath" ]
+              [ "$(copies)" = 1 ]
+              touch $out
+            '';
+
         # The stacked pull request reminder: gh pr create into a
         # branch other than main, master or develop (as --base X,
         # --base=X, -B X and quoted) names the pull request and the
@@ -2271,6 +2368,8 @@
           claude-tic-check-table = check "build" "each regex table entry with an ignore pattern fires on its positive sentences and stays silent on what its ignore pattern removes";
           claude-tic-check-judge = check "build" "the tic-check hooks route each write to the judge dimensions it calls for and report the scores as context";
           claude-direnv-hook = check "build" "the direnv hook loads, reloads and unloads the environment of a session as it changes directory and its .envrc changes, and keeps PATH clear of its tools";
+          agent-sandbox-path-first = check "build" "the agent-sandbox module hands the direnv hook the directory of its ssh, bwrap and gh wrappers";
+          claude-direnv-hook-path-first = check "build" "the direnv hook keeps its pathFirst directories at the front of PATH, once each, ahead of what a .envrc adds";
           claude-pr-origin-hook = check "build" "the pull-request origin hook records each link that gh pr create and gh-stack print, and nothing else";
           claude-stack-reminder-hook = check "build" "the stack reminder hook names GitHub stacks after gh pr create opens a pull request into a branch other than main, master or develop, and stays silent on everything else";
           claude-redact-hook = check "build" "the redact hook replaces a token in a tool result and marks the read for the reveal hook";
