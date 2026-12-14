@@ -269,6 +269,7 @@ let
   claudeDirenvHook = workbench.mkClaudeDirenvHook {
     inherit pkgs;
     direnv = config.programs.direnv.package;
+    pathFirst = cfg.direnvPathFirst;
   };
   # A cold `use flake` evaluates and builds a devShell before the
   # export comes back, which can take minutes.
@@ -613,6 +614,19 @@ in
         and SessionEnd entries of one hook that writes the export of
         direnv for the session's directory to CLAUDE_ENV_FILE, so Bash
         commands see what a shell in that directory would see.
+      '';
+    };
+
+    direnvPathFirst = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = lib.literalExpression ''[ "''${wrappers}/bin" ]'';
+      description = ''
+        Directories that the direnv hook puts at the front of PATH in
+        every environment file it writes, after direnv's export, so
+        their commands run in place of those a development shell
+        provides. The agent-sandbox module adds the directory of its
+        gh and ssh wrappers.
       '';
     };
 

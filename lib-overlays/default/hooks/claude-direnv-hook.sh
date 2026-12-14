@@ -42,6 +42,12 @@
 # records it in the export and every Bash command would inherit a PATH
 # changed here.
 #
+# direnv puts the directories of a development shell ahead of the PATH
+# it inherits.  The package's path_first directories (the agent-sandbox
+# wrappers of gh and ssh, which must run in place of a development
+# shell's gh or ssh) therefore go back to the front at the end of every
+# file written, after the export, with any other copy of them removed.
+#
 # A blocked or failing .envrc still produces the export direnv prints
 # (it unloads the previous directory, as in a shell); its error lines
 # are shown to the user and, at session start, to the model.  Anything
@@ -115,6 +121,15 @@ if [ "$write" = 1 ]; then
   )
   errors=$("$sed" -e 's/\x1b\[[0-9;]*m//g' -n -e '/direnv: error/p' "$errfile")
   "$rm" -f -- "$errfile"
+  if [ "${#path_first[@]}" -gt 0 ]; then
+    first=$(
+      IFS=:
+      printf '%s' "${path_first[*]}"
+    )
+    # shellcheck disable=SC2016 # expanded when the file is sourced
+    script+=$'\n'$(printf '__claude_path=":$PATH:"; for __claude_dir in %s; do while [[ $__claude_path == *":$__claude_dir:"* ]]; do __claude_path=${__claude_path/":$__claude_dir:"/:}; done; done; __claude_path=${__claude_path#:}; __claude_path=${__claude_path%%:}; export PATH=%q${__claude_path:+:$__claude_path}; unset __claude_path __claude_dir' \
+      "$(printf '%q ' "${path_first[@]}")" "$first")
+  fi
   "$mkdir" -p -- "$state"
   printf '%s\n' "$script" >"$state/$layer.sh"
   printf '%s\n' "$script" >"$CLAUDE_ENV_FILE"

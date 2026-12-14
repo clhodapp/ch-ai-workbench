@@ -64,6 +64,14 @@ device `bwrap` wrapper, the `gh` wrapper when a module sets
 priority over the real tools in the profile. Each one acts only inside
 an enrolled session and execs the real tool everywhere else.
 
+direnv puts the directories of a development shell ahead of the
+profile, so a shell that provides `ssh` or `gh` would run its plain
+tool in place of the wrapper. The ssh, `bwrap` and `gh` wrappers
+therefore also go into one directory, which the module gives to the
+claude-code module's `direnvPathFirst` option. The direnv hook ends
+every environment file it writes by moving that directory to the front
+of PATH.
+
 The home-manager module compiles every sandbox module into a *part*
 holding the grants it declares. One *base* part holds what every
 enrollment carries: the pinned shells and the helpers the CLI runs

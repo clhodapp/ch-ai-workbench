@@ -49,7 +49,10 @@
 # socat there, so this module installs runtime.sandboxTools into the
 # profile, together with the wrappers that act only inside an enrolled
 # session and exec the real tool everywhere else: ssh, gh (with
-# githubKeyring), bwrap, and a stub per trusted executable.
+# githubKeyring), bwrap, and a stub per trusted executable. Where the
+# claude-code module is imported, the ssh, gh and bwrap wrappers also go
+# into one directory that its direnv hook keeps at the front of PATH, so
+# a development shell's ssh or gh does not run in their place.
 #
 # Trusted executables run outside the sandbox as socket-activated
 # systemd user services; a granting module puts the socket in the
@@ -66,11 +69,25 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
 let
   cfg = config.ch-ai-workbench.agent-sandbox;
+
+  # The wrappers of the profile, alone in one directory, which the
+  # direnv hook of the claude-code module keeps at the front of PATH: a
+  # development shell that provides ssh, gh or bwrap puts its directory
+  # ahead of the profile, and its plain tool would run instead.
+  wrapperDir = pkgs.symlinkJoin {
+    name = "agent-sandbox-wrappers";
+    paths = [
+      sshWrapper
+      devicesBwrap
+    ]
+    ++ lib.optional githubKeyringEnabled githubCli;
+  };
 
   # One of this layer's packages, from the evaluation's package set.
   workbenchPackage =
@@ -1372,254 +1389,262 @@ in
 
   };
 
-  config = lib.mkIf cfg.enable {
-    ch-ai-workbench.agent-sandbox.trustedExecutables = lib.mkIf githubKeyringEnabled {
-      ${githubTokenName} = {
-        description = "Read only the active github.com credential from the host keyring";
-        program = lib.mkDefault (toString githubTokenProgram);
-        workingDirectory = "/";
-        environment.GH_CONFIG_DIR = "${config.xdg.configHome}/gh";
-        serviceConfig.RestrictAddressFamilies = [ "AF_UNIX" ];
-      };
-    };
-    assertions =
-      let
-        known = lib.attrNames cfg.modules;
-        unknownIn = names: lib.filter (n: !(lib.elem n known)) names;
-      in
-      [
-        {
-          assertion = unknownIn cfg.baseModules == [ ];
-          message = ''
-            agent-sandbox: baseModules names undeclared modules:
-            ${lib.concatStringsSep ", " (unknownIn cfg.baseModules)}
-          '';
-        }
-        {
-          assertion =
-            !(lib.any (a: a.backend == "srt") (lib.attrValues cfg.agents))
-            || cfg.runtime.sandboxRuntimePackage != null;
-          message = ''
-            agent-sandbox: agents (${lib.concatStringsSep ", " (lib.attrNames cfg.agents)}) run under
-            sandbox-runtime; set runtime.sandboxRuntimePackage.
-          '';
-        }
-      ]
-      ++ lib.mapAttrsToList (name: agent: {
-        assertion = unknownIn agent.modules == [ ];
-        message = ''
-          agent-sandbox: agent ${name} adds undeclared modules:
-          ${lib.concatStringsSep ", " (unknownIn agent.modules)}
-        '';
-      }) cfg.agents
-      ++ lib.mapAttrsToList (name: module: {
-        assertion = unknownIn module.requires == [ ];
-        message = ''
-          agent-sandbox: module ${name} requires undeclared modules:
-          ${lib.concatStringsSep ", " (unknownIn module.requires)}
-        '';
-      }) cfg.modules
-      ++ lib.mapAttrsToList (
-        name: module:
-        let
-          unknown = lib.filter (te: !(cfg.trustedExecutables ? ${te})) module.trustedExecutables;
-        in
-        {
-          assertion = unknown == [ ];
-          message = ''
-            agent-sandbox: module ${name} grants undeclared trusted executables:
-            ${lib.concatStringsSep ", " unknown}
-          '';
-        }
-      ) cfg.modules
-      ++ lib.concatLists (
-        lib.mapAttrsToList (name: executable: [
-          {
-            # The name becomes a unit name, a command name and a file name.
-            assertion = builtins.match "[A-Za-z0-9][A-Za-z0-9._-]*" name != null;
-            message = ''
-              agent-sandbox: trusted executable name ${builtins.toJSON name}
-              must be letters, digits, dots, underscores and dashes.
-            '';
-          }
-          {
-            # sun_path holds 108 bytes, terminator included.
-            assertion = lib.stringLength (trustedSocket name) < 108;
-            message = ''
-              agent-sandbox: the socket path ${trustedSocket name} of trusted
-              executable ${name} is too long for a unix socket (107 bytes at most).
-            '';
-          }
-          {
-            assertion = lib.hasPrefix "/" executable.program;
-            message = ''
-              agent-sandbox: trusted executable ${name} needs an absolute
-              program path, not ${builtins.toJSON executable.program}.
-            '';
-          }
-          {
-            assertion = !(lib.any systemdUnsafe (trustedServeCommand executable));
-            message = ''
-              agent-sandbox: trusted executable ${name} has a program, argument,
-              directory or variable name containing a quote, a backslash or a
-              newline, which its systemd ExecStart line cannot carry.
-            '';
-          }
-          {
-            assertion =
-              lib.intersectLists trustedOwnedServiceKeys (lib.attrNames executable.serviceConfig) == [ ];
-            message = ''
-              agent-sandbox: trusted executable ${name} sets
-              ${lib.concatStringsSep ", " (
-                lib.intersectLists trustedOwnedServiceKeys (lib.attrNames executable.serviceConfig)
-              )}
-              in serviceConfig; those keys connect the service to its socket.
-            '';
-          }
-        ]) cfg.trustedExecutables
-      );
-
-    # One socket per trusted executable, and a service template whose
-    # instances each serve one connection (Accept=yes), with the
-    # connection as stdin.
-    systemd.user.sockets =
-      lib.mapAttrs' (
-        name: executable:
-        lib.nameValuePair (trustedUnit name) {
-          Unit.Description = "agent-sandbox trusted executable ${name}";
-          Socket = {
-            ListenStream = trustedSocket name;
-            Accept = true;
-            SocketMode = "0600";
-            DirectoryMode = "0700";
+  config = lib.mkIf cfg.enable (
+    lib.mkMerge [
+      {
+        ch-ai-workbench.agent-sandbox.trustedExecutables = lib.mkIf githubKeyringEnabled {
+          ${githubTokenName} = {
+            description = "Read only the active github.com credential from the host keyring";
+            program = lib.mkDefault (toString githubTokenProgram);
+            workingDirectory = "/";
+            environment.GH_CONFIG_DIR = "${config.xdg.configHome}/gh";
+            serviceConfig.RestrictAddressFamilies = [ "AF_UNIX" ];
           };
-          Install.WantedBy = [ "sockets.target" ];
-        }
-      ) cfg.trustedExecutables
-      // lib.optionalAttrs udevMonitorEnabled {
-        agent-sandbox-udev-monitor = {
-          Unit.Description = "Host uevent monitor sockets for enrolled sandboxes";
-          Socket = {
-            ListenStream = udevMonitorSocket;
-            SocketMode = "0600";
-            DirectoryMode = "0700";
+        };
+        assertions =
+          let
+            known = lib.attrNames cfg.modules;
+            unknownIn = names: lib.filter (n: !(lib.elem n known)) names;
+          in
+          [
+            {
+              assertion = unknownIn cfg.baseModules == [ ];
+              message = ''
+                agent-sandbox: baseModules names undeclared modules:
+                ${lib.concatStringsSep ", " (unknownIn cfg.baseModules)}
+              '';
+            }
+            {
+              assertion =
+                !(lib.any (a: a.backend == "srt") (lib.attrValues cfg.agents))
+                || cfg.runtime.sandboxRuntimePackage != null;
+              message = ''
+                agent-sandbox: agents (${lib.concatStringsSep ", " (lib.attrNames cfg.agents)}) run under
+                sandbox-runtime; set runtime.sandboxRuntimePackage.
+              '';
+            }
+          ]
+          ++ lib.mapAttrsToList (name: agent: {
+            assertion = unknownIn agent.modules == [ ];
+            message = ''
+              agent-sandbox: agent ${name} adds undeclared modules:
+              ${lib.concatStringsSep ", " (unknownIn agent.modules)}
+            '';
+          }) cfg.agents
+          ++ lib.mapAttrsToList (name: module: {
+            assertion = unknownIn module.requires == [ ];
+            message = ''
+              agent-sandbox: module ${name} requires undeclared modules:
+              ${lib.concatStringsSep ", " (unknownIn module.requires)}
+            '';
+          }) cfg.modules
+          ++ lib.mapAttrsToList (
+            name: module:
+            let
+              unknown = lib.filter (te: !(cfg.trustedExecutables ? ${te})) module.trustedExecutables;
+            in
+            {
+              assertion = unknown == [ ];
+              message = ''
+                agent-sandbox: module ${name} grants undeclared trusted executables:
+                ${lib.concatStringsSep ", " unknown}
+              '';
+            }
+          ) cfg.modules
+          ++ lib.concatLists (
+            lib.mapAttrsToList (name: executable: [
+              {
+                # The name becomes a unit name, a command name and a file name.
+                assertion = builtins.match "[A-Za-z0-9][A-Za-z0-9._-]*" name != null;
+                message = ''
+                  agent-sandbox: trusted executable name ${builtins.toJSON name}
+                  must be letters, digits, dots, underscores and dashes.
+                '';
+              }
+              {
+                # sun_path holds 108 bytes, terminator included.
+                assertion = lib.stringLength (trustedSocket name) < 108;
+                message = ''
+                  agent-sandbox: the socket path ${trustedSocket name} of trusted
+                  executable ${name} is too long for a unix socket (107 bytes at most).
+                '';
+              }
+              {
+                assertion = lib.hasPrefix "/" executable.program;
+                message = ''
+                  agent-sandbox: trusted executable ${name} needs an absolute
+                  program path, not ${builtins.toJSON executable.program}.
+                '';
+              }
+              {
+                assertion = !(lib.any systemdUnsafe (trustedServeCommand executable));
+                message = ''
+                  agent-sandbox: trusted executable ${name} has a program, argument,
+                  directory or variable name containing a quote, a backslash or a
+                  newline, which its systemd ExecStart line cannot carry.
+                '';
+              }
+              {
+                assertion =
+                  lib.intersectLists trustedOwnedServiceKeys (lib.attrNames executable.serviceConfig) == [ ];
+                message = ''
+                  agent-sandbox: trusted executable ${name} sets
+                  ${lib.concatStringsSep ", " (
+                    lib.intersectLists trustedOwnedServiceKeys (lib.attrNames executable.serviceConfig)
+                  )}
+                  in serviceConfig; those keys connect the service to its socket.
+                '';
+              }
+            ]) cfg.trustedExecutables
+          );
+
+        # One socket per trusted executable, and a service template whose
+        # instances each serve one connection (Accept=yes), with the
+        # connection as stdin.
+        systemd.user.sockets =
+          lib.mapAttrs' (
+            name: executable:
+            lib.nameValuePair (trustedUnit name) {
+              Unit.Description = "agent-sandbox trusted executable ${name}";
+              Socket = {
+                ListenStream = trustedSocket name;
+                Accept = true;
+                SocketMode = "0600";
+                DirectoryMode = "0700";
+              };
+              Install.WantedBy = [ "sockets.target" ];
+            }
+          ) cfg.trustedExecutables
+          // lib.optionalAttrs udevMonitorEnabled {
+            agent-sandbox-udev-monitor = {
+              Unit.Description = "Host uevent monitor sockets for enrolled sandboxes";
+              Socket = {
+                ListenStream = udevMonitorSocket;
+                SocketMode = "0600";
+                DirectoryMode = "0700";
+              };
+              Install.WantedBy = [ "sockets.target" ];
+            };
           };
-          Install.WantedBy = [ "sockets.target" ];
-        };
-      };
 
-    # A session reads its sandbox rules at launch, before its SessionStart
-    # hook runs, so the hook alone would let the first session after a
-    # deadline start with the expired module. The timer drops due modules
-    # from every checkout in the expiring index.
-    systemd.user.timers.agent-sandbox-expire = {
-      Unit.Description = "Drop expired agent-sandbox modules";
-      Timer = {
-        OnCalendar = "*:0/10";
-        Persistent = true;
-      };
-      Install.WantedBy = [ "timers.target" ];
-    };
+        # A session reads its sandbox rules at launch, before its SessionStart
+        # hook runs, so the hook alone would let the first session after a
+        # deadline start with the expired module. The timer drops due modules
+        # from every checkout in the expiring index.
+        systemd.user.timers.agent-sandbox-expire = {
+          Unit.Description = "Drop expired agent-sandbox modules";
+          Timer = {
+            OnCalendar = "*:0/10";
+            Persistent = true;
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
 
-    systemd.user.services = {
-      agent-sandbox-expire = {
-        Unit.Description = "Drop expired agent-sandbox modules";
-        Service = {
-          Type = "oneshot";
-          ExecStart = "${lib.getExe' cfg.package "agent-sandbox"} expire";
-          Environment = [
-            "XDG_CONFIG_HOME=${config.xdg.configHome}"
-            "XDG_STATE_HOME=${config.xdg.stateHome}"
-          ];
-        };
-      };
-    }
-    // lib.optionalAttrs udevMonitorEnabled {
-      agent-sandbox-udev-monitor = {
-        Unit.Description = "Issue only host NETLINK_KOBJECT_UEVENT sockets";
-        Service = {
-          ExecStart = "${udevMonitorBridge}/bin/udev-monitor-broker";
-          NoNewPrivileges = true;
-          RestrictAddressFamilies = [
-            "AF_UNIX"
-            "AF_NETLINK"
-          ];
-          UMask = "0077";
-        };
-      };
-    }
-    // lib.mapAttrs' (
-      name: executable:
-      lib.nameValuePair "${trustedUnit name}@" {
-        Unit = {
-          Description = "agent-sandbox trusted executable ${name} (one call)";
-          CollectMode = "inactive-or-failed";
-        };
-        Service = {
-          NoNewPrivileges = true;
+        systemd.user.services = {
+          agent-sandbox-expire = {
+            Unit.Description = "Drop expired agent-sandbox modules";
+            Service = {
+              Type = "oneshot";
+              ExecStart = "${lib.getExe' cfg.package "agent-sandbox"} expire";
+              Environment = [
+                "XDG_CONFIG_HOME=${config.xdg.configHome}"
+                "XDG_STATE_HOME=${config.xdg.stateHome}"
+              ];
+            };
+          };
         }
-        // executable.serviceConfig
-        // {
-          ExecStart = lib.concatMapStringsSep " " systemdWord (trustedServeCommand executable);
-          StandardInput = "socket";
-          StandardOutput = "journal";
-          StandardError = "journal";
+        // lib.optionalAttrs udevMonitorEnabled {
+          agent-sandbox-udev-monitor = {
+            Unit.Description = "Issue only host NETLINK_KOBJECT_UEVENT sockets";
+            Service = {
+              ExecStart = "${udevMonitorBridge}/bin/udev-monitor-broker";
+              NoNewPrivileges = true;
+              RestrictAddressFamilies = [
+                "AF_UNIX"
+                "AF_NETLINK"
+              ];
+              UMask = "0077";
+            };
+          };
         }
-        // lib.optionalAttrs (executable.environment != { }) {
-          Environment = lib.mapAttrsToList (
-            var: value: "\"${lib.replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] "${var}=${value}"}\""
-          ) executable.environment;
+        // lib.mapAttrs' (
+          name: executable:
+          lib.nameValuePair "${trustedUnit name}@" {
+            Unit = {
+              Description = "agent-sandbox trusted executable ${name} (one call)";
+              CollectMode = "inactive-or-failed";
+            };
+            Service = {
+              NoNewPrivileges = true;
+            }
+            // executable.serviceConfig
+            // {
+              ExecStart = lib.concatMapStringsSep " " systemdWord (trustedServeCommand executable);
+              StandardInput = "socket";
+              StandardOutput = "journal";
+              StandardError = "journal";
+            }
+            // lib.optionalAttrs (executable.environment != { }) {
+              Environment = lib.mapAttrsToList (
+                var: value: "\"${lib.replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] "${var}=${value}"}\""
+              ) executable.environment;
+            };
+          }
+        ) cfg.trustedExecutables;
+
+        # Built-in: an owned copy of ~/.ssh/config, so sandboxed git-over-ssh
+        # works (the store-symlinked original is rejected by ssh's config
+        # ownership check under the sandbox userns). The ssh wrapper points
+        # -F at the copy. git config is not wired: the home directories this
+        # module serves have no ~/.gitconfig, and the mechanism is here to extend when one appears.
+        ch-ai-workbench.agent-sandbox.credentials.ssh-config = {
+          source = lib.mkDefault "${config.home.homeDirectory}/.ssh/config";
+          target = lib.mkDefault "ssh_config";
         };
+
+        # The wrappers take priority over the ssh, gh and bwrap of other
+        # packages in the profile; each execs the real tool outside an
+        # enrolled session.
+        home.packages = [
+          cfg.package
+          (lib.hiPrio sshWrapper)
+          (lib.hiPrio devicesBwrap)
+        ]
+        ++ cfg.runtime.sandboxTools
+        ++ lib.optional githubKeyringEnabled (lib.hiPrio githubCli)
+        ++ lib.mapAttrsToList trustedStub cfg.trustedExecutables;
+
+        # Every enrolled checkout holds an .agent-sandbox/ directory (the
+        # binding, owned credential copies and job scratch). None of it is
+        # repo content, so the exclusion is global rather than one
+        # .gitignore per repo. Only takes effect where programs.git is
+        # enabled; this module does not enable it.
+        programs.git.ignores = [ "**/.agent-sandbox/" ];
+
+        xdg.configFile = {
+          "agent-sandbox/registry.json".source = registry;
+          ${partXdgPath "base"}.source = basePart;
+        }
+        // lib.mapAttrs' (
+          name: module:
+          lib.nameValuePair (partXdgPath (moduleXdgName name)) { source = modulePart name module; }
+        ) cfg.modules;
+
+        home.file =
+          lib.optionalAttrs cfg.plugin.enable {
+            ".claude/skills/agent-sandbox".source = cfg.pluginPackage;
+          }
+          // lib.optionalAttrs cfg.baseline.install {
+            ".claude/settings.json".source = pkgs.writeText "claude-settings-baseline.json" (
+              builtins.toJSON monotoneBaseline
+            );
+          };
       }
-    ) cfg.trustedExecutables;
-
-    # Built-in: an owned copy of ~/.ssh/config, so sandboxed git-over-ssh
-    # works (the store-symlinked original is rejected by ssh's config
-    # ownership check under the sandbox userns). The ssh wrapper points
-    # -F at the copy. git config is not wired: the home directories this
-    # module serves have no ~/.gitconfig, and the mechanism is here to extend when one appears.
-    ch-ai-workbench.agent-sandbox.credentials.ssh-config = {
-      source = lib.mkDefault "${config.home.homeDirectory}/.ssh/config";
-      target = lib.mkDefault "ssh_config";
-    };
-
-    # The wrappers take priority over the ssh, gh and bwrap of other
-    # packages in the profile; each execs the real tool outside an
-    # enrolled session.
-    home.packages = [
-      cfg.package
-      (lib.hiPrio sshWrapper)
-      (lib.hiPrio devicesBwrap)
+      # Set only where the claude-code module is imported, whose direnv hook
+      # reads it.
+      (lib.optionalAttrs (options.ch-ai-workbench ? claude-code) {
+        ch-ai-workbench.claude-code.direnvPathFirst = [ "${wrapperDir}/bin" ];
+      })
     ]
-    ++ cfg.runtime.sandboxTools
-    ++ lib.optional githubKeyringEnabled (lib.hiPrio githubCli)
-    ++ lib.mapAttrsToList trustedStub cfg.trustedExecutables;
-
-    # Every enrolled checkout holds an .agent-sandbox/ directory (the
-    # binding, owned credential copies and job scratch). None of it is
-    # repo content, so the exclusion is global rather than one
-    # .gitignore per repo. Only takes effect where programs.git is
-    # enabled; this module does not enable it.
-    programs.git.ignores = [ "**/.agent-sandbox/" ];
-
-    xdg.configFile = {
-      "agent-sandbox/registry.json".source = registry;
-      ${partXdgPath "base"}.source = basePart;
-    }
-    // lib.mapAttrs' (
-      name: module:
-      lib.nameValuePair (partXdgPath (moduleXdgName name)) { source = modulePart name module; }
-    ) cfg.modules;
-
-    home.file =
-      lib.optionalAttrs cfg.plugin.enable {
-        ".claude/skills/agent-sandbox".source = cfg.pluginPackage;
-      }
-      // lib.optionalAttrs cfg.baseline.install {
-        ".claude/settings.json".source = pkgs.writeText "claude-settings-baseline.json" (
-          builtins.toJSON monotoneBaseline
-        );
-      };
-
-  };
+  );
 }
