@@ -19,7 +19,8 @@
 # Read and the emacs server's two read tools (buffer-text, buffer-diff)
 # have a retry path (claude-reveal-hook.sh): a redacted result is marked
 # under $XDG_RUNTIME_DIR/claude-redact/redacted/ by session and a hash of
-# the call, and the note tells the model to re-issue the identical call
+# the call (for Read, with the SHA-256 of the file's bytes), and the note
+# tells the model to re-issue the identical call
 # to ask the user.  The hash leaves out the `approval' argument, which
 # the reveal hook adds after the user allows, so the marked call and the
 # approved one share a key.  An MCP result was already redacted by the
@@ -42,7 +43,18 @@ case "$tool" in
   Read | mcp__emacs__buffer-text | mcp__emacs__buffer-diff)
     if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
       session=$(jq -r '.session_id // empty' <<<"$payload" 2>/dev/null || true)
-      key=$(jq -c '{tool_name, tool_input: ((.tool_input // {}) | del(.approval))}' <<<"$payload" 2>/dev/null | sha256sum | cut -c1-64)
+      # A path names mutable bytes, so a Read's key carries the SHA-256 of
+      # the file as it is now: a marker or an approval covers the bytes
+      # it was made for, not whatever the path holds later.
+      content=
+      if [ "$tool" = Read ]; then
+        path=$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null || true)
+        if [ -n "$path" ] && [ -f "$path" ] && [ -r "$path" ]; then
+          content=$(sha256sum < "$path" | cut -c1-64)
+        fi
+      fi
+      key=$(jq -c --arg h "$content" '{tool_name, tool_input: ((.tool_input // {}) | del(.approval))}
+        + (if $h == "" then {} else {content_sha256: $h} end)' <<<"$payload" 2>/dev/null | sha256sum | cut -c1-64)
       if [ -n "$session" ] && [ -n "$key" ]; then
         marker="$XDG_RUNTIME_DIR/claude-redact/redacted/${session:0:8}-$key"
         approved="$XDG_RUNTIME_DIR/claude-redact/approved/${session:0:8}-$key"
@@ -55,7 +67,10 @@ case "$tool" in
     ;;
 esac
 
-text=$(jq -r '[.. | strings] | join("\n")' <<<"$response" 2>/dev/null || true)
+# A `base64` string is encoded binary, such as the image a Read of a PNG
+# returns, which betterleaks cannot judge: it matches secret rules by
+# chance in the encoding.
+text=$(jq -r '[paths(strings) as $p | select(($p | last) != "base64") | getpath($p)] | join("\n")' <<<"$response" 2>/dev/null || true)
 [ -n "$text" ] || exit 0
 
 emit() { # $1 = replacement response (JSON), $2 = note

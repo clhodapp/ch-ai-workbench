@@ -505,10 +505,14 @@ program can print a secret into a log.
   finding replaces what the model sees (`updatedToolOutput`, keeping
   the result's shape), with a note naming the rules beside it
   (the replacement is probe-verified on 2.1.259, see
-  `claude-cli.md`). The resubmit-to-approve prompt for `Read` is the
-  `reveal` hook, PreToolUse on `Read`, keyed like the tic-check edit
-  hook (a hash of the call, marked by the redact hook when the result
-  was redacted), asking through the `claude-consent` spool; allow lets
+  `claude-cli.md`). `base64` strings, the encoded bytes of an image a
+  `Read` returns, are not scanned. The resubmit-to-approve prompt for
+  `Read` is the `reveal` hook, PreToolUse on `Read`, keyed like the
+  tic-check edit hook (a hash of the call, marked by the redact hook
+  when the result was redacted), asking through the `claude-consent`
+  spool. For a file that exists, the key also carries the SHA-256 of
+  its bytes, so a marker or an approval covers that path holding those
+  bytes; allow lets
   that one result through unredacted, and deny, a timeout, or no
   attached answerer leaves the redacted view standing with the reason
   told to the model. It lives with the CLI's other hooks,

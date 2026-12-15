@@ -4,7 +4,7 @@
 # resubmit to approve").  The redact hook marks a call whose result was
 # redacted under $XDG_RUNTIME_DIR/claude-redact/redacted/, keyed by
 # session and a hash of {tool_name, tool_input} without any `approval'
-# argument.  When the identical call comes again, this hook asks the user
+# argument, and for Read the SHA-256 of the file's bytes.  When the identical call comes again, this hook asks the user
 # through `claude-consent ask` whether the model may see the real text.
 #
 # Allow writes an approved marker, which the redact hook consumes to let
@@ -37,7 +37,18 @@ session=$(field '.session_id')
 [ -n "$session" ] || exit 0
 runtime="${XDG_RUNTIME_DIR:-}"
 [ -n "$runtime" ] || exit 0
-key=$(jq -c '{tool_name, tool_input: ((.tool_input // {}) | del(.approval))}' <<<"$payload" 2>/dev/null | sha256sum | cut -c1-64)
+# The key of claude-redact-hook.sh: for Read, with the SHA-256 of the
+# file's bytes now, so a file changed since it was redacted is a new read
+# and an approval covers only the bytes the user was asked about.
+content=
+if [ "$tool" = Read ]; then
+  path=$(field '.tool_input.file_path')
+  if [ -n "$path" ] && [ -f "$path" ] && [ -r "$path" ]; then
+    content=$(sha256sum < "$path" | cut -c1-64)
+  fi
+fi
+key=$(jq -c --arg h "$content" '{tool_name, tool_input: ((.tool_input // {}) | del(.approval))}
+  + (if $h == "" then {} else {content_sha256: $h} end)' <<<"$payload" 2>/dev/null | sha256sum | cut -c1-64)
 [ -n "$key" ] || exit 0
 
 approved="$runtime/claude-redact/approved/${session:0:8}-$key"

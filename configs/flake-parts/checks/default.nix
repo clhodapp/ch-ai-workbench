@@ -2168,6 +2168,22 @@
               jq -e '.hookSpecificOutput.updatedToolOutput.stderr == "leak [REDACTED:github-pat] here\n"' <<<"$res"
               jq -e '.hookSpecificOutput.updatedToolOutput.stdout == "ok\n"' <<<"$res"
               [ -z "$("$hook" <<<'{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"hello\n","stderr":""}}')" ]
+              # The base64 of an image is not scanned: a token inside it
+              # is no finding.
+              image_payload=$(jq -cn --arg t "$tok" '{hook_event_name: "PostToolUse", tool_name: "Read",
+                tool_input: {file_path: "/frame.png"},
+                tool_response: {type: "image", file: {base64: ("token = " + $t), type: "image/png", originalSize: 9}}}')
+              [ -z "$("$hook" <<<"$image_payload")" ]
+              # The key of a Read of an existing file carries its bytes:
+              # once the file changes, the marker of its old bytes does
+              # not cover it.
+              printf 'token = %s\n' "$tok" > "$TMPDIR/real"
+              file_payload=$(jq -c --arg p "$TMPDIR/real" '.tool_input.file_path = $p | .tool_response.file.filePath = $p' <<<"$read_payload")
+              res=$("$hook" <<<"$file_payload")
+              jq -e '.hookSpecificOutput.additionalContext | test("re-issue this identical call")' <<<"$res"
+              fkey=$(jq -c --arg h "$(sha256sum < "$TMPDIR/real" | cut -c1-64)" '{tool_name, tool_input} + {content_sha256: $h}' <<<"$file_payload" | sha256sum | cut -c1-64)
+              [ -e "$XDG_RUNTIME_DIR/claude-redact/redacted/01234567-$fkey" ]
+              [ ! -e "$XDG_RUNTIME_DIR/claude-redact/redacted/01234567-$(jq -c '{tool_name, tool_input}' <<<"$file_payload" | sha256sum | cut -c1-64)" ]
               [ -z "$("$hook" <<<'{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/x"}}')" ]
               [ -z "$(echo 'not json' | "$hook")" ]
               touch $out
@@ -2240,6 +2256,23 @@
               [ "$(decision "$res")" = deny ]
               reason "$res" | grep -q 'kept the text redacted: not now'
               [ ! -e "$approved" ]
+              # The key of an existing file carries its path and its bytes:
+              # a marker for its old bytes does not cover new ones, and a
+              # marker for the same bytes at another path does not either.
+              printf 'one\n' > "$TMPDIR/frame"
+              printf 'one\n' > "$TMPDIR/other"
+              fpayload=$(jq -c --arg p "$TMPDIR/frame" '.tool_input.file_path = $p' <<<"$payload")
+              fkey() { jq -c --arg h "$(sha256sum < "$2" | cut -c1-64)" --arg p "$2" '{tool_name, tool_input: (.tool_input | .file_path = $p)} + {content_sha256: $h}' <<<"$1" | sha256sum | cut -c1-64; }
+              jq -cn '{count: 1, rules: "github-pat"}' > "$XDG_RUNTIME_DIR/claude-redact/redacted/01234567-$(fkey "$fpayload" "$TMPDIR/other")"
+              [ -z "$("$hook" <<<"$fpayload")" ]
+              jq -cn '{count: 1, rules: "github-pat"}' > "$XDG_RUNTIME_DIR/claude-redact/redacted/01234567-$(fkey "$fpayload" "$TMPDIR/frame")"
+              target="$TMPDIR/frame"
+              (answer deny "") & answerer=$!
+              res=$("$hook" <<<"$fpayload")
+              wait $answerer
+              [ "$(decision "$res")" = deny ]
+              printf 'two\n' > "$TMPDIR/frame"
+              [ -z "$("$hook" <<<"$fpayload")" ]
               # An MCP read: allow also writes a token file and adds the
               # token to the call as `approval`, with no decision.
               target=notes
