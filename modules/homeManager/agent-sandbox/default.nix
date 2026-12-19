@@ -103,6 +103,23 @@ let
   udevMonitorEnabled = lib.any (module: module.udevMonitor) (lib.attrValues cfg.modules);
   udevMonitorBridge = pkgs.ch-ai-workbench.udev-monitor-bridge;
   udevMonitorSocket = "${config.xdg.stateHome}/agent-sandbox/udev-monitor.sock";
+  fuseEnabled = lib.any (module: module.fuse) (lib.attrValues cfg.modules);
+  fuseBroker = workbenchPackage "fuse-mount-broker";
+  fuseSocket = "${config.xdg.stateHome}/agent-sandbox/fuse.sock";
+  # The variable a module with fuse sets in the fragment env; the bwrap
+  # wrapper binds the broker's fusermount3 into a sandbox only where it
+  # is set.
+  fuseEnvVar = "AGENT_SANDBOX_FUSE";
+  # The broker's fusermount3, with the socket it asks.
+  fusermountStub =
+    pkgs.runCommand "agent-sandbox-fusermount"
+      {
+        nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+      }
+      ''
+        makeWrapper ${fuseBroker}/bin/fusermount3 "$out/bin/fusermount3" \
+          --set AGENT_SANDBOX_FUSE_SOCKET ${lib.escapeShellArg fuseSocket}
+      '';
   githubKeyringEnabled = lib.any (module: module.githubKeyring) (lib.attrValues cfg.modules);
   # The variable a module with githubKeyring sets in the fragment env;
   # the gh wrapper asks the broker for a token only where it is set.
@@ -433,6 +450,20 @@ let
     }
     identity passwd "$(${pkgs.coreutils}/bin/id -u)"
     identity group "$(${pkgs.coreutils}/bin/id -g)"
+    ${lib.optionalString fuseEnabled ''
+      # A module with fuse: the broker's fusermount3 replaces every
+      # fusermount the host has. nixpkgs' libfuse runs the one in
+      # /run/wrappers/bin before searching PATH, and its setuid bit means
+      # nothing under no_new_privs.
+      if [ "''${${fuseEnvVar}-}" = 1 ]; then
+        for target in /run/wrappers/bin/fusermount3 /run/wrappers/bin/fusermount \
+          /usr/bin/fusermount3 /usr/bin/fusermount /bin/fusermount3 /bin/fusermount; do
+          if [ -e "$target" ]; then
+            binds+=(--ro-bind ${fusermountStub}/bin/fusermount3 "$target")
+          fi
+        done
+      fi
+    ''}
 
     shopt -s nullglob
     # The patterns arrive on fd 3, so the loop body keeps the stdin bwrap
@@ -524,9 +555,9 @@ let
           excludedCommands
           allowAllUnixSockets
           allowLocalBinding
-          devices
           allowGit
           ;
+        devices = withAuto module.devices (lib.optional module.fuse "/dev/fuse");
         allowWrite = withAuto module.allowWrite (
           lib.optional module.allowNix "${config.xdg.cacheHome}/nix"
         );
@@ -534,6 +565,7 @@ let
           lib.optional module.allowNix "/nix/var/nix/daemon-socket/socket"
           ++ map trustedSocket trustedNames
           ++ lib.optional module.udevMonitor udevMonitorSocket
+          ++ lib.optional module.fuse fuseSocket
         );
         trustedExecutables =
           if trusted == { } then
@@ -555,6 +587,9 @@ let
           // lib.optionalAttrs module.udevMonitor {
             LD_PRELOAD = "${udevMonitorBridge}/lib/libudev-monitor-bridge.so";
             AGENT_SANDBOX_UDEV_SOCKET = udevMonitorSocket;
+          }
+          // lib.optionalAttrs module.fuse {
+            ${fuseEnvVar} = "1";
           }
           // lib.optionalAttrs module.githubKeyring {
             GIT_CONFIG_GLOBAL = githubGitConfigFile;
@@ -906,6 +941,33 @@ let
           inside an isolated network namespace. Other netlink protocols
           and socket families retain the native seccomp restrictions.
           Device opens still require separate device/filesystem grants.
+        '';
+      };
+      fuse = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Let sandboxed commands mount FUSE filesystems (sshfs,
+          squashfuse, bindfs, rclone mount and the like) in the mount
+          namespace of their sandbox. The sandbox gets /dev/fuse, the
+          socket of a broker that runs outside it, and that broker's
+          fusermount3 at the paths libfuse and go-fuse run it from. A
+          sandboxed command holds no capabilities, so the broker does
+          the mount: it joins the user and mount namespaces of the
+          sandbox that asks, and only those.
+
+          A mount ends when the sandboxed command does, and it does not
+          appear among the user's mounts. The broker mounts only on a directory
+          owned by the user, on a writable mount, that is not the root
+          of a mount, so a FUSE mount cannot cover one of the sandbox's
+          read-only binds or the empty mounts that hide denied paths.
+          Every mount is nosuid, nodev and allow_other; for a
+          filesystem in a sandbox's user namespace, allow_other admits
+          only processes in that sandbox, so a process of the user
+          outside it gets EACCES rather than waiting on the sandbox's
+          FUSE server. The broker unmounts only FUSE mounts it made.
+          The FUSE server is a sandboxed process, so the files it
+          serves come from what the sandbox can read and write.
         '';
       };
       allowLocalBinding = lib.mkOption {
@@ -1532,9 +1594,46 @@ in
               };
               Install.WantedBy = [ "sockets.target" ];
             };
+          }
+          // lib.optionalAttrs fuseEnabled {
+            agent-sandbox-fuse = {
+              Unit.Description = "FUSE mounts for agent sandboxes";
+              Socket = {
+                ListenStream = fuseSocket;
+                # One broker per request: a request joins the namespaces
+                # of its sandbox for the rest of the process.
+                Accept = true;
+                SocketMode = "0600";
+                DirectoryMode = "0700";
+              };
+              Install.WantedBy = [ "sockets.target" ];
+            };
           };
 
         systemd.user.services =
+          lib.optionalAttrs fuseEnabled {
+            # No namespace sandboxing (PrivateUsers, ProtectSystem and
+            # the like): the broker must stay in the user namespace that
+            # every sandbox's user namespace descends from, or it cannot
+            # join them.
+            "agent-sandbox-fuse@" = {
+              Unit = {
+                Description = "Mount one FUSE filesystem into an agent sandbox";
+                CollectMode = "inactive-or-failed";
+              };
+              Service = {
+                ExecStart = lib.getExe fuseBroker;
+                StandardInput = "socket";
+                StandardOutput = "journal";
+                StandardError = "journal";
+                NoNewPrivileges = true;
+                RestrictAddressFamilies = [ "AF_UNIX" ];
+                RuntimeMaxSec = 30;
+                UMask = "0077";
+              };
+            };
+          }
+          //
           lib.optionalAttrs udevMonitorEnabled {
             agent-sandbox-udev-monitor = {
               Unit.Description = "Issue only host NETLINK_KOBJECT_UEVENT sockets";

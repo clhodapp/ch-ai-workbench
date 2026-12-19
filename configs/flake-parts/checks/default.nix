@@ -1439,6 +1439,16 @@
           inherit (inputs) home-manager;
         };
 
+        fuse-vm = import "${self}/tests/fuse-vm.nix" {
+          inherit
+            pkgs
+            lib
+            self
+            llmAgents
+            ;
+          inherit (inputs) home-manager;
+        };
+
         ai-commit-ert = pkgs.runCommand "ai-commit-ert" { } ''
           export HOME="$TMPDIR"
           ${emacs}/bin/emacs --batch \
@@ -2478,6 +2488,7 @@
           agent-sandbox-agents = check "build" "Codex, OpenCode and Claude Code run inside the profile and reach the Emacs bridge only through the socket of the run";
           agent-shell-vm = check "vm" "a graphical Emacs drives a sandboxed OpenCode through agent-shell, and OpenCode calls back into that Emacs over the MCP server";
           github-keyring-vm = check "vm" "the sandbox reaches GitHub with the token of the keyring through its lifecycle";
+          fuse-vm = check "vm" "a sandboxed command mounts a FUSE filesystem in its sandbox through the broker, which refuses mounts over what the sandbox hides or guards";
           ai-commit-ert = check "build" "the ERT tests of ai-commit pass";
           semantic-finder-ert = check "build" "the ERT tests of the server-free surface of semantic-finder pass";
           claude-queue-ert = check "build" "the ERT tests of claude-queue pass";

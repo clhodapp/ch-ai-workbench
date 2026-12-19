@@ -23,6 +23,7 @@ Where things live in this repository:
 | Landlock shim (unix-socket narrowing) | `pkg-overlays/default/packages/landlock-shim/` |
 | `trusted-exec` (trusted-executable stub and service, Rust, std only) | `pkg-overlays/default/packages/trusted-exec/` |
 | uevent monitor broker and preload library | `pkg-overlays/default/packages/udev-monitor-bridge/` |
+| FUSE mount broker and its `fusermount3` | `pkg-overlays/default/packages/fuse-mount-broker/` |
 
 ## Principles
 
@@ -634,6 +635,83 @@ by nobody, and tools that check the ownership of their configuration
 (ssh, for one) reject them. Every instance also gets
 `NoNewPrivileges = true` unless `serviceConfig` sets it.
 
+## FUSE mounts
+
+A module with `fuse = true` lets sandboxed commands mount FUSE
+filesystems (sshfs, squashfuse, bindfs, `rclone mount`) in the mount
+namespace of their sandbox. A sandboxed command holds no capabilities,
+so it cannot call `mount(2)`, and the setuid bit of `fusermount3` means
+nothing under `no_new_privs`. A broker outside the sandbox does the
+mount instead. The user owns the user namespace of every sandbox, so a
+process of the user can join that namespace and the sandbox's mount
+namespace, and mount there.
+
+The grant adds three things to the module's part:
+
+- The module's `devices` list gains `/dev/fuse`, which libfuse opens
+  before it falls back to `fusermount3`.
+- The unix-socket allowlist gains the broker's socket,
+  `$XDG_STATE_HOME/agent-sandbox/fuse.sock`.
+- The fragment env gains `AGENT_SANDBOX_FUSE=1`. Where it is set, the
+  bwrap wrapper binds the broker's `fusermount3` over each of
+  `/run/wrappers/bin/fusermount{3,}`, `/usr/bin/fusermount{3,}` and
+  `/bin/fusermount{3,}` that exists on the host. nixpkgs' libfuse runs
+  `/run/wrappers/bin/fusermount3` before it searches `PATH`, and go-fuse
+  searches `PATH`, where NixOS lists `/run/wrappers/bin`.
+
+The client speaks libfuse's `_FUSE_COMMFD` protocol and sends the broker
+an `O_PATH` descriptor of the mountpoint. The broker is a
+socket-activated user service with one instance per connection, because
+a request joins namespaces for the rest of its process. It reads the
+caller's pidfd from `SO_PEERPIDFD` and gets the user and mount
+namespaces from the pidfd, so a recycled pid cannot stand in for the
+caller (Linux 6.11 or later). It then:
+
+1. Refuses unless the mount namespace is owned by the caller's user
+   namespace or an ancestor of it, and that owner sits below the user
+   namespace of the broker. bubblewrap runs the command in a user
+   namespace nested in the one that owns the sandbox's mounts, so the
+   owner is usually the parent. Such a mount namespace is less
+   privileged than the one the user's session runs in: the kernel
+   turned its shared mounts into slave mounts when it was created, so
+   nothing mounted in it propagates to the user's mounts.
+2. Joins the owner, checks the mountpoint, opens `/dev/fuse` on the
+   host, joins the mount namespace, and mounts with `fsopen`, `fsmount`
+   and `move_mount` onto the descriptor the caller sent. The broker
+   resolves no path that the caller supplies.
+3. Returns the `/dev/fuse` descriptor, which the client hands to the
+   FUSE server.
+
+The rules on a mount:
+
+- The mountpoint must be a directory owned by the user, on a writable
+  mount, and not the root of a mount. The read-only binds of the
+  sandbox, the binds that guard settings, and the tmpfs that hides a
+  read-denied directory are each the root of a mount, so a FUSE mount
+  cannot cover one. The same rule refuses a second mount on a live FUSE
+  mount, so a broker mount only ever sits on a plain directory.
+- The broker refuses options outside a fixed list, and `suid`, `dev`
+  and `blkdev` in particular. Every mount is `nosuid`, `nodev` and
+  `allow_other`. For a filesystem whose user namespace is not the
+  initial one, `allow_other` admits only processes in that namespace or
+  below it. A process of the user outside the sandbox (one that walks
+  `/proc/<pid>/root`, say) therefore gets `EACCES` rather than waiting
+  on the sandbox's FUSE server.
+- The mount source is `agent-sandbox-fuse` or
+  `agent-sandbox-fuse:<fsname>`.
+
+An unmount names the parent directory by descriptor and the mountpoint
+by one path component. The broker detaches only a FUSE mount with that
+source, at a mount root, without following a symlink. Since broker
+mounts only sit on plain directories, detaching one uncovers that
+directory or another broker mount, never a mount the sandbox was built
+with.
+
+A mount lasts until the sandboxed command ends, when its mount
+namespace goes away. The FUSE server is a sandboxed process, so the
+files it serves come from what the sandbox can read and write. An sshfs
+mount still needs its host in `allowedDomains`.
+
 ## GitHub keyring credentials
 
 A GitHub module can set `githubKeyring = true`. The home-manager module
@@ -916,6 +994,14 @@ empty list), and nested namespace refusal. The check skips when
 because Codex's native backend runs its commands under the shim with a
 closed socket fallback, which refuses to run there. The pseudo-terminal
 relay needs a terminal and stays untested.
+
+The `fuse-mount-broker` build tests option parsing and the refusal of a
+caller outside a sandbox. `checks.<system>.fuse-vm` runs sandbox-runtime
+in a VM through the profile's bwrap wrapper: a sandboxed bindfs mounts,
+reads and unmounts, the mount is absent from the user's mounts and
+unreadable through `/proc/<pid>/root`, and the broker refuses mounts on
+a read-denied directory, a write-guarded one, a read-only mount and
+`/tmp`, an unmount of the sandbox's tmpfs, and `suid` and `dev`.
 
 From this repository's root:
 
