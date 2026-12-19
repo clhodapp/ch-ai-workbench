@@ -381,9 +381,9 @@ let
   # makes the wrapper refuse to build the sandbox.
   #
   # The wrapper also carries the user's identity into the sandbox. A
-  # homed or userdb account is not in /etc/passwd, and the socket shell
-  # refuses connections to systemd's userdb sockets, so getpwuid fails
-  # inside the sandbox and OpenSSH, for one, exits. When the uid or gid
+  # homed or userdb account is not in /etc/passwd, so getpwuid inside
+  # the sandbox depends on reaching nscd or systemd's userdb, and where
+  # it cannot (a sandbox without those sockets) OpenSSH, for one, exits. When the uid or gid
   # is missing from /etc/passwd or /etc/group, the wrapper resolves it
   # with getent outside the sandbox, writes the file with the record
   # appended under $XDG_RUNTIME_DIR/agent-sandbox/identity, and binds it

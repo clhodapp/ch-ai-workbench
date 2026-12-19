@@ -12,7 +12,7 @@ directory), so a thread a shared Codex server starts later, in any
 directory, resolves the same profile. That copy names no checkout: its
 ``:workspace`` base makes the working directory of each thread writable.
 The launch itself passes the profile again as ``-c`` overrides, with the
-checkout it started in and that checkout's git metadata writable.
+checkout it started in writable, and its git metadata when a module allows git.
 """
 
 from __future__ import annotations
