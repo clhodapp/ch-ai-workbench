@@ -1337,6 +1337,25 @@ in
       '';
     };
 
+    bwrap = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = devicesBwrap;
+      defaultText = lib.literalMD "the bwrap wrapper of the profile";
+      description = ''
+        The bwrap wrapper of the profile, which binds the composed
+        devices and the FUSE client into each sandbox it builds, as a
+        package with `bin/bwrap`. Claude Code builds its sandboxes with
+        the first bwrap on the PATH of the Claude Code process, and a
+        Claude Code package that prefixes that PATH with bubblewrap
+        (llm-agents' does) puts the plain bwrap first. Build such a
+        package with this one in its place:
+        `claude-code.override { bubblewrap = config.ch-ai-workbench.agent-sandbox.bwrap; }`.
+        Calls outside a sandbox of the profile reach the real bwrap
+        unchanged.
+      '';
+    };
+
     emacsMcpCommand = lib.mkOption {
       type = lib.types.nullOr (lib.types.listOf lib.types.str);
       default = null;

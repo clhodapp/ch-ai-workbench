@@ -439,6 +439,15 @@ Claude Code runs Bash commands in `$SHELL` only when its file name is
 `bash` or `zsh`, OpenCode accepts a `SHELL` whose name it recognizes,
 and srt finds `bwrap` by name.
 
+Claude Code looks `bwrap` up on the `PATH` of the Claude Code process,
+not the `PATH` its commands get from the direnv hook. llm-agents'
+claude-code package prefixes that `PATH` with bubblewrap, which puts
+the plain bwrap ahead of the wrapper, and then no sandbox of the
+profile gets a device or the FUSE client. A configuration that
+installs such a package builds it with the wrapper in place of
+bubblewrap:
+`claude-code.override { bubblewrap = config.ch-ai-workbench.agent-sandbox.bwrap; }`.
+
 The chains connect for OpenCode: the srt step of the bash chain starts
 srt, srt runs the bwrap chain to build the sandbox, and the rest of the
 bash chain runs inside that sandbox. For Claude Code, the srt it embeds
