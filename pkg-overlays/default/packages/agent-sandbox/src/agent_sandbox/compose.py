@@ -44,7 +44,10 @@ from .registry import load_part
 
 SOCKETS_ENV_VAR = "AGENT_SANDBOX_UNIX_SOCKETS"
 # Unix sockets every narrowed socket allowlist includes.
-BASE_SOCKETS = ["/run/systemd/userdb/io.systemd.Multiplexer"]
+BASE_SOCKETS = [
+    "/run/nscd/socket",
+    "/run/systemd/userdb/io.systemd.Multiplexer",
+]
 DEVICES_ENV_VAR = "AGENT_SANDBOX_DEVICES"
 FRAGMENT_LIMIT = 100_000
 
@@ -152,9 +155,11 @@ def compose(
     sockets = grants["allowUnixSockets"]
     narrows = True not in allow_all_values and bool(sockets)
     if narrows:
-        # Users that /etc/passwd lacks resolve through nss-systemd, which
-        # asks systemd's user database over this socket; without it,
-        # programs that look up their own user (ssh among them) fail.
+        # On NixOS, glibc resolves users, groups and hosts through nscd,
+        # whose NSS modules include nss-systemd, which reads systemd's
+        # user database. Without these sockets a user that /etc/passwd
+        # lacks does not resolve, and programs that look up their own
+        # user (ssh among them) fail.
         sockets = sockets + [s for s in BASE_SOCKETS if s not in sockets]
     if True in allow_all_values or narrows:
         allow_all: bool | None = True
