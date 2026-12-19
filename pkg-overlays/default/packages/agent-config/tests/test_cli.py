@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_config.cli import ToolError, apply, main
+from agent_config.cli import ToolError, apply, combine, main
 
 
 class CliTest(unittest.TestCase):
@@ -104,6 +104,25 @@ class CliTest(unittest.TestCase):
         self.assertEqual(json.loads(merged), {"a": 1})
         self.assertFalse(target.exists())
         self.assertFalse(self.state_file.exists())
+
+    def test_several_fragments_combine_into_one_applied_fragment(self):
+        target = self.dir / "settings.json"
+        target.write_text(json.dumps({"mine": True}))
+        first = self.dir / "first.json"
+        second = self.dir / "second.json"
+        first.write_text(json.dumps({"env": {"A": "1"}, "list": ["x"]}))
+        second.write_text(json.dumps({"env": {"B": "2"}, "list": ["x", "y"]}))
+        argv = ["apply", "--format", "json", "--target", str(target), "--fragment", str(first),
+                "--fragment", str(second), "--state-file", str(self.state_file)]
+        self.assertEqual(main(argv), 0)
+        combined = {"env": {"A": "1", "B": "2"}, "list": ["x", "y"]}
+        self.assertEqual(json.loads(target.read_text()), {"mine": True, **combined})
+        self.assertEqual(json.loads(self.state_file.read_text())["applied"], combined)
+
+    def test_fragments_that_disagree_on_a_scalar_are_an_error(self):
+        with self.assertRaisesRegex(ToolError, "env.A"):
+            combine([{"env": {"A": "1"}}, {"env": {"A": "2"}}])
+        self.assertEqual(combine([{"a": {"b": 1}}, {"a": {"b": 1}}]), {"a": {"b": 1}})
 
 
 if __name__ == "__main__":

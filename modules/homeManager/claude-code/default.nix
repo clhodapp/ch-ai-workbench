@@ -697,6 +697,20 @@ in
       '';
     };
 
+    settingsFiles = lib.mkOption {
+      type = lib.types.listOf lib.types.path;
+      default = [ ];
+      description = ''
+        JSON files of user settings, built with the configuration, that
+        `agent-config apply` merges into ~/.claude/settings.json together
+        with `settings`, as one fragment under one state file: a module
+        whose settings a build computes (the agent-sandbox profile) sets
+        it. The files and `settings` may set one key only to the same
+        value, which the activation checks. Like `settings`, they may not
+        set `hooks` or `permissions.deny`.
+      '';
+    };
+
     mcpServers = lib.mkOption {
       type = lib.types.attrsOf (closure-lib.ch-ai-workbench.mcpServerType lib);
       default = { };
@@ -1555,6 +1569,7 @@ in
       format = "json";
       target = "$HOME/.claude/settings.json";
       inherit (cfg) settings;
+      fragments = cfg.settingsFiles;
     };
     home.activation.claudeCodeMcpServers = closure-lib.ch-ai-workbench.mkAgentConfigActivation {
       inherit lib pkgs config;

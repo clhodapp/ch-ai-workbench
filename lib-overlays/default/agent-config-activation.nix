@@ -17,7 +17,9 @@
 # `config` for the state directory, and per file a `name`
 # (the state file's name and the label of report lines), `format` ("json"
 # or "toml"), `target` (an absolute path string, which may use $HOME),
-# and `settings` (an attribute set; TOML has no null).
+# `settings` (an attribute set; TOML has no null), and `fragments`, JSON
+# files built from the configuration whose content joins `settings` in
+# the one fragment the state file records.
 {
   lib,
   pkgs,
@@ -26,6 +28,7 @@
   format,
   target,
   settings,
+  fragments ? [ ],
 }:
 let
   tool =
@@ -42,6 +45,7 @@ lib.hm.dag.entryAfter [ "linkGeneration" ] ''
   run ${lib.getExe tool} apply --format ${format} \
     --target "${target}" \
     --fragment ${fragment} \
+    ${lib.concatMapStrings (file: "--fragment ${file} ") fragments}\
     --state-file "${stateFile}" \
     --name ${lib.escapeShellArg name}
 ''
