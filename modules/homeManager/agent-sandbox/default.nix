@@ -1617,8 +1617,11 @@ in
           in
           lib.hm.dag.entryAfter [ "linkGeneration" ] ''
             run mkdir -p ${lib.escapeShellArg "${cacheDir}/jobs"}
-            run ${cli} provision
-            run ${cli} migrate --once ${lib.escapeShellArgs cfg.migrateDirectories}
+            # A failure here leaves the next activation to try again and
+            # does not stop this one.
+            run ${cli} provision || warnEcho "agent-sandbox: could not provision the owned credential copies"
+            run ${cli} migrate --once ${lib.escapeShellArgs cfg.migrateDirectories} \
+              || warnEcho "agent-sandbox: migrate failed for some checkouts; the next activation tries again"
           '';
       }
       # Set only where the claude-code module is imported: its direnv hook

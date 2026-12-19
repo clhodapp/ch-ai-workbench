@@ -840,6 +840,7 @@
               ln -s "$AGENT_SANDBOX_CONFIG" "$HOME/.config/agent-sandbox"
               echo '{"theme": "dark", "env": {"MINE": "1"}}' > "$HOME/.claude/settings.json"
               run() { "$@"; }
+              warnEcho() { echo "$@" >&2; exit 1; }
               ${sandboxActivation}
               settings=$HOME/.claude/settings.json
               jq -e '.theme == "dark" and .env.MINE == "1"' "$settings"
