@@ -824,7 +824,7 @@
               agent-sandbox add nix -C repo
               jq -e '.sandbox.filesystem | has("denyRead") | not' "$settings"
               jq -e '.sandbox.filesystem.allowWrite | sort == ["/build/search-index", "/home/tester/.cache/nix"]' "$settings"
-              jq -e '.sandbox.network.allowUnixSockets | sort == ["/nix/var/nix/daemon-socket/socket", "/run/agent.sock"]' "$settings"
+              jq -e '.sandbox.network.allowUnixSockets | sort == ["/nix/var/nix/daemon-socket/socket", "/run/agent.sock", "/run/systemd/userdb/io.systemd.Multiplexer"]' "$settings"
 
               agent-sandbox drop nix github -C repo
               jq -e '.sandbox.network.allowedDomains == ["*.anthropic.com"]' "$settings"

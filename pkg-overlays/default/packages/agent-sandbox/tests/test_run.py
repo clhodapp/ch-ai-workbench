@@ -327,7 +327,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(cmd[3:6], [BASE["socketShell"], "-c", 'exec "$0" "$@"'])
         self.assertEqual(cmd[6], "/bin/coder")
         settings = json.loads(Path(argv[2]).read_text())
-        self.assertEqual(settings["network"]["allowUnixSockets"], ["/run/thing.sock"])
+        self.assertEqual(settings["network"]["allowUnixSockets"], ["/run/thing.sock", "/run/systemd/userdb/io.systemd.Multiplexer"])
         self.assertTrue(settings["network"]["allowAllUnixSockets"])
 
     def test_emacs_mcp_is_served_on_a_socket_of_the_run(self):

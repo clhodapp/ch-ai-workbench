@@ -98,7 +98,7 @@ class ComposeTest(unittest.TestCase):
         )
         fs = fragment["sandbox"]["filesystem"]
         self.assertEqual(fs, {"allowRead": ["/etc/work"], "allowWrite": ["/home/u/.cache/nix"]})
-        self.assertEqual(fragment["sandbox"]["network"]["allowUnixSockets"], ["/nix/var/nix/daemon-socket/socket"])
+        self.assertEqual(fragment["sandbox"]["network"]["allowUnixSockets"], ["/nix/var/nix/daemon-socket/socket", "/run/systemd/userdb/io.systemd.Multiplexer"])
 
     def test_requires_and_base_modules_are_resolved(self):
         fragment = self.compose(
@@ -140,10 +140,10 @@ class ComposeTest(unittest.TestCase):
             ["a", "b"],
         )
         net = fragment["sandbox"]["network"]
-        self.assertEqual(net["allowUnixSockets"], ["/run/a.sock", "/run/b.sock"])
+        self.assertEqual(net["allowUnixSockets"], ["/run/a.sock", "/run/b.sock", "/run/systemd/userdb/io.systemd.Multiplexer"])
         self.assertIs(net["allowAllUnixSockets"], True)
         self.assertEqual(fragment["env"]["SHELL"], BASE["socketShell"])
-        self.assertEqual(fragment["env"][SOCKETS_ENV_VAR], "/run/a.sock\n/run/b.sock")
+        self.assertEqual(fragment["env"][SOCKETS_ENV_VAR], "/run/a.sock\n/run/b.sock\n/run/systemd/userdb/io.systemd.Multiplexer")
 
     def test_explicit_allow_all_skips_narrowing(self):
         fragment = self.compose(
