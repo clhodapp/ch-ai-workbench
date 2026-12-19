@@ -56,7 +56,7 @@ When Codex is enabled, the module registers `microvm` directly under
 `ch-ai-workbench.codex.mcpServers`. It forwards `XDG_RUNTIME_DIR` and
 `DBUS_SESSION_BUS_ADDRESS` so the trusted MCP process reaches the user
 systemd manager. No shell sandbox grants are added by that registration;
-checkouts still enroll `microvm-<kind>` to access the default shares.
+the sandbox module `microvm-<kind>` grants the default shares.
 Codex's MCP manager can outlive a chat and share connections between
 chats. Call `microvm_down` explicitly after an investigation; a chat
 ending is not a reliable lease boundary. Disconnecting the MCP server
@@ -121,10 +121,9 @@ an instance lie outside both. For each kind that sets `agents` and has
 shares, the module therefore declares the agent-sandbox module
 `microvm-<kind>`. It lists the share directories that
 `ch-microvm.instances.<kind>` gives for every instance of the kind, in
-both `extraAllowRead` and `allowWrite`. A checkout that chooses it,
-with `agent-sandbox add microvm-<kind>`, can copy a target into
-the `in` share of an instance from Bash and read what the guest writes
-to its `out` share.
+both `extraAllowRead` and `allowWrite`. The module is in the sandbox
+profile, so a session can copy a target into the `in` share of an
+instance from Bash and read what the guest writes to its `out` share.
 
 The grant lists every path, since Claude Code ignores glob patterns in
 `allowWrite` on Linux. It names the share directories and not the

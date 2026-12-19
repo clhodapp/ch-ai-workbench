@@ -22,7 +22,7 @@
  *   on is the number this shim sees.
  *
  * The home-manager module's socket shell runs this inside Claude Code's
- * sandbox for every enrollment with a unix-socket allowlist. It exists
+ * sandbox for every composition with a unix-socket allowlist. It exists
  * to make that allowlist real on Linux: upstream's seccomp filter is all-or-nothing,
  * so the fragment opens it (allowAllUnixSockets) and this layer narrows
  * connect() back to the declared sockets. That is a genuine reach

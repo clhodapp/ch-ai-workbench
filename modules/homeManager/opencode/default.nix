@@ -27,10 +27,11 @@
 let
   cfg = config.ch-ai-workbench.opencode;
 
-  # With agent-sandbox enabled in this home-manager configuration, OpenCode runs whole inside
-  # a checkout's sandbox when the checkout is enrolled (`agent-sandbox
-  # run`), and as it is elsewhere. The wrapper reads the provider keys
-  # before that, so the key files need not be readable inside.
+  # With agent-sandbox enabled in this home-manager configuration,
+  # OpenCode runs whole inside the sandbox profile plus its own module
+  # (`agent-sandbox run`), with the checkout it starts in writable. The
+  # wrapper reads the provider keys before that, so the key files need
+  # not be readable inside.
   sandboxed = options.ch-ai-workbench ? agent-sandbox && config.ch-ai-workbench.agent-sandbox.enable;
   realOpencode = lib.getExe cfg.package;
 
@@ -200,7 +201,7 @@ in
       description = ''
         The command that serves OpenCode over the Agent Client Protocol:
         the opencode command with `acp`, so it reads the declared
-        settings and runs inside a checkout's sandbox the same way. The
+        settings and runs inside the sandbox profile the same way. The
         emacs-integration module hands it to agent-shell.
       '';
     };
@@ -255,7 +256,7 @@ in
               example = [ "openrouter.ai" ];
               description = ''
                 The hosts of this provider's API. With agent-sandbox
-                enabled, OpenCode running inside a checkout's sandbox
+                enabled, OpenCode running inside the sandbox profile
                 may reach them.
               '';
             };
@@ -288,7 +289,8 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       (lib.optionalAttrs (options.ch-ai-workbench ? agent-sandbox) {
-        # What OpenCode needs inside a checkout's sandbox: the
+        # What OpenCode needs inside the sandbox, which only its runs
+        # add to the profile: the
         # directories of OpenCode (sessions, logs, plugins and the config
         # `opencode mcp add` writes), the model catalog and the plugin
         # registry, and the providers' APIs.

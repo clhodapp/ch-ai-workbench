@@ -18,8 +18,9 @@
 # declares the agent-sandbox module `microvm-<kind>`. It grants
 # Bash commands read and write access to the share directories of every
 # instance of the kind in its default directory, as
-# `ch-microvm.instances` lists them. A checkout that chooses it can put
-# targets into the `in` share of an instance and read its `out` share.
+# `ch-microvm.instances` lists them. A session under the sandbox profile
+# can put targets into the `in` share of an instance and read its `out`
+# share.
 # The module declares these sandbox modules when the home-manager
 # configuration also selects the agent-sandbox module of this layer.
 #
@@ -57,9 +58,10 @@ let
           and the home-manager configuration selects the agent-sandbox
           module of this layer, the sandbox module `microvm-<kind>` grants read and
           write access to the share directories that
-          `ch-microvm.instances.<kind>` lists. The Bash commands of a
-          checkout that chooses it reach the share directories of the
-          instances in their default directories. No sandbox module
+          `ch-microvm.instances.<kind>` lists. The module is in the
+          sandbox profile, so the Bash commands of every sandboxed
+          session reach the share directories of the instances in their
+          default directories. No sandbox module
           grants a directory a caller passes to `microvm_up`.
         '';
       };
@@ -100,8 +102,8 @@ let
     ) kinds
   );
 
-  # One sandbox module per kind, so a checkout that works with one kind
-  # reaches the share directories of that kind and of no other. The
+  # One sandbox module per kind, so `agent-sandbox show` lists the share
+  # directories of each kind on its own. The
   # grant names every share directory, since Claude Code ignores glob
   # patterns of `allowWrite` on Linux. It names the share directories
   # and not the directory of the instance, so a Bash command cannot

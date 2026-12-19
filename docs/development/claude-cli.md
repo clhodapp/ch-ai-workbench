@@ -158,19 +158,19 @@ on the command line:
   unattended disk writes on either path; it keeps reads, comments,
   `present`, and `edit-buffer`, whose changes land in the buffer for
   the resident user to save. The sandbox lift also requires a project
-  root: the sandbox tool only enrolls git roots, so a binding file under a
-  bare directory lifts nothing.
-- **Lifted inside a sandboxed checkout** (`claude-queue-sandboxed-tools`,
-  default `Bash`, `WebFetch`, `WebSearch`): when the dispatch root
-  carries an agent-sandbox binding file
-  (`.agent-sandbox/binding.json`) that binds a profile other than
-  the reserved empty `none`, shell and network are dropped from the
-  deny floor before rendering, so the session keeps them under the
-  profile's OS-level confinement (filesystem, sockets,
-  network). Detection is the binding file alone (absent, unreadable, or
-  malformed all read as unenrolled), and the root is the outermost git
-  checkout (`claude-queue--root`), so a dispatch from a linked worktree
-  under the primary checkout reads the primary's binding file. Approval of
+  root: a bare directory would be the whole writable territory of every
+  sandboxed command, so it lifts nothing.
+- **Lifted under the sandbox profile** (`claude-queue-sandboxed-tools`,
+  default `Bash`, `WebFetch`, `WebSearch`): when the dispatch root is a
+  project and the user's Claude Code settings
+  (`claude-queue-claude-settings-file`, `~/.claude/settings.json`)
+  hold the agent-sandbox profile's fail-closed posture
+  (`sandbox.enabled` and `sandbox.failIfUnavailable` true,
+  `sandbox.allowUnsandboxedCommands` false), shell and network are
+  dropped from the deny floor before rendering, so the session keeps
+  them under the profile's OS-level confinement (filesystem, sockets,
+  network). Absent, unreadable or malformed settings read as no
+  sandbox. Approval of
   the lifted calls is then the sandbox settings' business (the
   dispatch permission mode and the profile's `autoAllowBashIfSandboxed`
   if set), not the dispatcher's. `WebFetch` and `WebSearch` run inside

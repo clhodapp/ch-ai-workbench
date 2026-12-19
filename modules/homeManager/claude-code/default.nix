@@ -750,7 +750,7 @@ in
       internal = true;
       description = ''
         The command that starts `acpPackage`. Claude Code applies the
-        sandbox rules of a checkout itself, so it runs as it is. The
+        sandbox profile in its user settings itself, so it runs as it is. The
         emacs-integration module hands it to agent-shell.
       '';
     };

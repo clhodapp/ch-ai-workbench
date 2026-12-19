@@ -4,8 +4,8 @@
 # `agent-bus` daemon as a socket-activated systemd user service, the
 # `agent-bus` CLI on the PATH, and, when the configuration also selects
 # the agent-sandbox module of this layer, the agent-sandbox module
-# `agent-bus`, which lets the Bash commands of a checkout that chooses it
-# reach the daemon's socket.
+# `agent-bus`, which puts the daemon's socket in the sandbox profile, so
+# the Bash commands of every sandboxed session reach it.
 #
 # systemd holds the listening socket, so the socket file exists before any
 # session starts and keeps the same inode across daemon restarts. That

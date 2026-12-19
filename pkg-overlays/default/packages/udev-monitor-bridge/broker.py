@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Socket-activated broker: issue only unbound host uevent monitor sockets.
 No caller-supplied socket family, protocol, address, path, or command.
-The enrolled module's Unix socket grant controls access to this capability.
+The Unix socket grant of the sandbox module controls access to this capability.
 """
 import array
 import os

@@ -73,13 +73,14 @@ configuration layer named by `OPENCODE_CONFIG`, so the
 **agent-sandbox configures Claude Code's sandbox.** It declares named
 sandbox modules, each saying what one kind of tooling needs: its
 domains, sockets, writable paths and devices. Sandboxed commands run
-with the user's PATH. A checkout opts into the set of modules its work needs by
-enrollment, and the set is composed into the CLI's native sandbox
-rules. Claude Code enforces the rules and Nix authors the
-configuration. Codex receives a native permission profile from the same
-modules and applies Landlock after constructing each command sandbox.
-OpenCode runs whole under sandbox-runtime, with the same modules plus
-a module for OpenCode itself. The design and boundaries are in
+with the user's PATH. The modules compose into one profile, which
+activation merges into the user's Claude Code settings, so every
+session runs inside it in whatever directory it starts. Claude Code
+enforces the rules and Nix authors the configuration. Codex receives a
+native permission profile from the same modules and applies Landlock
+after constructing each command sandbox. OpenCode runs whole under
+sandbox-runtime, with the same modules plus a module for OpenCode
+itself. The design and boundaries are in
 [`docs/development/agent-sandbox.md`](docs/development/agent-sandbox.md).
 
 **Guests for sessions.** A home-manager configuration declares kinds of microvm guests with

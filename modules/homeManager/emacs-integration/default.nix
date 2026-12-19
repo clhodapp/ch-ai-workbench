@@ -153,8 +153,8 @@ let
   # The ACP command agent-shell starts each enabled agent with, as the
   # agent's module builds it: by exact store path, so a session in Emacs
   # runs the build this home-manager configuration installs, reads the
-  # same declared configuration as the agent's command, and runs inside a
-  # checkout's sandbox the same way.
+  # same declared configuration as the agent's command, and runs inside
+  # the sandbox profile the same way.
   acpCommandAgents = [
     {
       agent = "claude-code";
@@ -332,9 +332,9 @@ in
 
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
-      # Codex and OpenCode run whole inside a checkout's sandbox, and the
-      # MCP servers they start run there too; agent-sandbox serves them
-      # this bridge from outside.
+      # Codex and OpenCode run inside the sandbox profile, and the MCP
+      # servers they start run there too; agent-sandbox serves them this
+      # bridge from outside.
       (lib.optionalAttrs (options.ch-ai-workbench ? agent-sandbox) {
         ch-ai-workbench.agent-sandbox.emacsMcpCommand = lib.mkIf cfg.skill.enable [
           emacsServer.emacs.command

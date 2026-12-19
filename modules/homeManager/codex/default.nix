@@ -36,9 +36,10 @@ let
     else
       "${config.home.homeDirectory}/.codex";
 
-  # Enrolled checkouts compile their grants into Codex's native permission
-  # profile. Codex builds each command sandbox; the bwrap wrapper applies
-  # Landlock after mounts and native proxy routing are complete.
+  # With agent-sandbox enabled, the codex command compiles the sandbox
+  # profile into Codex's native permission profile `agent-sandbox`. Codex
+  # builds each command sandbox; the bwrap wrapper applies Landlock after
+  # mounts and native proxy routing are complete.
   sandboxed = options.ch-ai-workbench ? agent-sandbox && config.ch-ai-workbench.agent-sandbox.enable;
   sandboxCli = lib.getExe config.ch-ai-workbench.agent-sandbox.package;
   # The ACP adapter launches this child with the same generated profile
@@ -280,7 +281,8 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       (lib.optionalAttrs (options.ch-ai-workbench ? agent-sandbox) {
-        # What Codex needs inside a checkout's sandbox: CODEX_HOME (its
+        # What Codex needs inside the sandbox, which only its runs add
+        # to the profile: CODEX_HOME (its
         # sessions, logs and config.toml) and OpenAI's hosts for the API
         # and for ChatGPT sign-in.
         ch-ai-workbench.agent-sandbox = lib.mkIf config.ch-ai-workbench.agent-sandbox.enable {

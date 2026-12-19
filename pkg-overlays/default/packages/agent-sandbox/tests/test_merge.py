@@ -32,7 +32,7 @@ FRAG_B: dict[str, Any] = {
 
 
 class MergeTest(unittest.TestCase):
-    def test_first_enroll_into_empty_file(self):
+    def test_first_apply_into_empty_file(self):
         merged, report = merge({}, {}, FRAG_A)
         self.assertEqual(merged, FRAG_A)
         self.assertFalse(report.has_findings())

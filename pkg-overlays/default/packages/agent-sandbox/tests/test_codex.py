@@ -85,10 +85,10 @@ class CodexTest(unittest.TestCase):
         args = ["--setenv", "PATH", "/stale/gh", "--", "/bin/codex",
                 "--apply-seccomp-then-exec", "--", "/bin/sh", "-c", "gh auth status"]
         policy = {"bwrap": "/bin/bwrap", "sockets": None,
-                  "command_env": {"PATH": "/enrolled/github/bin", "SANDBOX_RUNTIME": "1"}}
+                  "command_env": {"PATH": "/profile/github/bin", "SANDBOX_RUNTIME": "1"}}
         command = bwrap_command(args, policy)
-        self.assertGreater(command.index("/enrolled/github/bin"), command.index("/stale/gh"))
-        self.assertLess(command.index("/enrolled/github/bin"), command.index("--"))
+        self.assertGreater(command.index("/profile/github/bin"), command.index("/stale/gh"))
+        self.assertLess(command.index("/profile/github/bin"), command.index("--"))
         self.assertEqual(command[-3:], ["/bin/sh", "-c", "gh auth status"])
 
     def test_udev_bridge_runs_after_native_helper_and_socket_confinement(self):

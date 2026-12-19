@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise the server catalog and profile reselection without inference.
 
-Run with a raw Codex binary, not the enrollment launcher.
+Run with a raw Codex binary, not the agent-sandbox launcher.
 """
 
 import json
@@ -84,7 +84,7 @@ requires_openai_auth = false
                 # server must discover it after startup, without CLI flags.
                 config_file.write_text('default_permissions = ":workspace"\n' + base + '''
 [permissions.agent-sandbox]
-description = "Enrolled checkout sandbox (read-only without enrollment)"
+description = "agent-sandbox profile (read-only fallback)"
 extends = ":read-only"
 [permissions.agent-sandbox.filesystem]
 ":root" = "read"
@@ -107,9 +107,9 @@ enabled = false
                         "network": {"enabled": False},
                     }},
                 }
-                enrolled = result("thread/start", {"cwd": str(work), "config": overrides, "ephemeral": True})
-                thread_id = enrolled["thread"]["id"]
-                assert str(external) in enrolled["sandbox"]["writableRoots"], enrolled["sandbox"]
+                granted = result("thread/start", {"cwd": str(work), "config": overrides, "ephemeral": True})
+                thread_id = granted["thread"]["id"]
+                assert str(external) in granted["sandbox"]["writableRoots"], granted["sandbox"]
                 select(thread_id, ":read-only")
                 restored = select(thread_id, "agent-sandbox")
                 assert restored["activePermissionProfile"]["id"] == "agent-sandbox", restored
