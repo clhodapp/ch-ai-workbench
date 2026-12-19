@@ -2,7 +2,6 @@
 {
   python3Packages,
   lib,
-  git,
   agent-config,
 }:
 python3Packages.buildPythonApplication {
@@ -14,12 +13,9 @@ python3Packages.buildPythonApplication {
 
   build-system = [ python3Packages.setuptools ];
 
-  # The session-start hook locates a checkout's git dir via `git
-  # rev-parse`; the tests exercise it against a real repository.
-  nativeCheckInputs = [
-    git
-    agent-config
-  ];
+  # Codex's permission profile, and its removal from a checkout by
+  # `migrate`, go through agent-config; the tests run it.
+  nativeCheckInputs = [ agent-config ];
 
   checkPhase = ''
     runHook preCheck
@@ -28,7 +24,7 @@ python3Packages.buildPythonApplication {
   '';
 
   meta = {
-    description = "Nix-authored per-project sandbox policies for coding agents";
+    description = "One sandbox profile, composed from nix-declared modules, for every coding agent of the user";
     license = lib.licenses.mit;
     mainProgram = "agent-sandbox";
   };

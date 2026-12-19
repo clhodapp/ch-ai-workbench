@@ -25,7 +25,7 @@
 ;; Emacs runs, the agent's headless command (`codex exec --json',
 ;; `opencode run --format json'); its event stream is the transcript
 ;; RET shows, its exit ends the task, and `a' continues its session in
-;; a terminal.  Outside a checkout enrolled in agent-sandbox, the
+;; a terminal.  Without the agent-sandbox profile, the
 ;; agent's built-in sandbox or permissions keep the task in its root, and a
 ;; write outside the root becomes a consent question, as for Claude
 ;; (codex-consent-hook, the OpenCode consent plugin).
@@ -151,7 +151,7 @@ framework-cancelled hook yields no decision at all."
     ;; territory, the project of the bridge's launch directory, and
     ;; elisp runs only when `unsafep' proves it side-effect free.
     ;; Those filters run in the Emacs process, so they hold in every
-    ;; checkout, sandbox-enrolled or not.  The disk-writing verbs are
+    ;; checkout, under the sandbox profile or not.  The disk-writing verbs are
     ;; floored again by `claude-queue-bare-root-denied-tools' where the
     ;; territory would degrade to a bare directory.
     "mcp__emacs__edit-file"
@@ -171,12 +171,12 @@ alone, unreachable from gated elisp."
   :group 'claude-queue)
 
 (defcustom claude-queue-denied-tools
-  '(;; Shell and network: absent, not refused.  Outside a
-    ;; sandbox-enrolled checkout, dispatched corrections cannot build,
-    ;; test, or land; verification and landing stay with the resident
-    ;; side (consent-gate.md, Dispatch capability profiles).  Inside
-    ;; one, `claude-queue-sandboxed-tools' lifts shell and network
-    ;; from this floor: the OS sandbox is then the confinement.
+  '(;; Shell and network: absent, not refused.  Without the sandbox
+    ;; profile, dispatched corrections cannot build, test, or land;
+    ;; verification and landing stay with the resident side
+    ;; (consent-gate.md, Dispatch capability profiles).  Under it,
+    ;; `claude-queue-sandboxed-tools' lifts shell and network from
+    ;; this floor: the OS sandbox is then the confinement.
     "Bash" "WebFetch" "WebSearch")
   "Tools removed from dispatched sessions entirely (permissions.deny).
 
@@ -187,29 +187,29 @@ capability withheld by absence, never by behavioral instruction
 \(claude-cli.md, Hooks as the headless permission surface).  Nil
 disables the deny floor and dispatches with stock tool visibility.
 Entries also in `claude-queue-sandboxed-tools' are lifted from the
-floor when the dispatch root is a sandbox-enrolled checkout, and
+floor when the dispatch root is a project and the sandbox profile
+applies (`claude-queue--sandboxed-p'), and
 `claude-queue-bare-root-denied-tools' joins the floor when the root
 is no project."
   :type '(repeat string)
   :group 'claude-queue)
 
 (defcustom claude-queue-sandboxed-tools '("Bash" "WebFetch" "WebSearch")
-  "Tools lifted from `claude-queue-denied-tools' inside a sandboxed checkout.
+  "Tools lifted from `claude-queue-denied-tools' under the sandbox profile.
 
-A checkout enrolled in agent-sandbox (its binding file
-`claude-queue--sandbox-binding' binds a profile other than the
-reserved empty profile \"none\") confines every Bash command at the
-OS level: the profile's filesystem, socket, and network rules.
+The agent-sandbox profile in the user's Claude Code settings
+\(`claude-queue-claude-settings-file') confines every Bash command at
+the OS level: the profile's filesystem, socket, and network rules.
 That is the confinement the deny floor otherwise stands in for,
-so dispatches rooted in such a checkout keep the shell and the
-network tools and can build, test, fetch, and land within the
-sandbox's walls.  Note that WebFetch and WebSearch run inside the
+so dispatches rooted in a project keep the shell and the network
+tools and can build, test, fetch, and land within the sandbox's
+walls.  Note that WebFetch and WebSearch run inside the
 CLI process, outside the Bash sandbox's network namespace: the
 profile's domain rules do not reach them, and the dispatch
 permission mode alone gates their calls.  The emacs server's tools
 have nothing to do with this list: they run in the Emacs process,
-which the sandbox never reaches.  An unreadable or absent binding file
-counts as unenrolled."
+which the sandbox never reaches.  Unreadable or absent settings count
+as no sandbox."
   :type '(repeat string)
   :group 'claude-queue)
 
@@ -522,33 +522,31 @@ AGENT is the agent the task goes to, `claude' when nil."
 
 ;;; Dispatch
 
-(defconst claude-queue--sandbox-binding ".agent-sandbox/binding.json"
-  "Checkout-relative path of the agent-sandbox enrollment binding file.
-Written only by the `agent-sandbox' CLI; a JSON object whose
-\"modules\" lists the sandbox modules the checkout chose (an empty
-list is the base modules alone, null an abandoned checkout).  A
-binding file written before sandbox modules existed names a \"profile\"
-instead (\"none\" = abandoned).")
+(defvar claude-queue-claude-settings-file
+  (expand-file-name "~/.claude/settings.json")
+  "The user's Claude Code settings, which hold the agent-sandbox profile.
+The home-manager module of agent-sandbox merges the profile in at
+activation, for every session in every directory.")
 
 (defun claude-queue--sandboxed-p (root)
-  "Non-nil when the checkout at ROOT is enrolled in agent-sandbox.
+  "Non-nil when a dispatch rooted at ROOT runs under the sandbox profile.
 
-Nil when ROOT is nil, has no binding file, the binding file is unreadable or
-malformed -- every failure reads as unenrolled -- or the checkout
-is abandoned."
+The profile is the user's, so ROOT only has to be given: the answer
+is whether `claude-queue-claude-settings-file' turns the sandbox on
+fail-closed, as the agent-sandbox profile does (`sandbox.enabled' and
+`sandbox.failIfUnavailable' true, `sandbox.allowUnsandboxedCommands'
+false).  Nil when ROOT is nil or the settings are absent, unreadable
+or malformed."
   (when root
-    (let ((binding-file (expand-file-name claude-queue--sandbox-binding root)))
-      (when (file-readable-p binding-file)
-        (condition-case nil
-            (with-temp-buffer
-              (insert-file-contents binding-file)
-              (let* ((binding (json-parse-buffer))
-                     (modules (gethash "modules" binding 'absent))
-                     (profile (gethash "profile" binding)))
-                (if (eq modules 'absent)
-                    (and (stringp profile) (not (equal profile "none")))
-                  (vectorp modules))))
-          (error nil))))))
+    (condition-case nil
+        (with-temp-buffer
+          (insert-file-contents claude-queue-claude-settings-file)
+          (let ((sandbox (gethash "sandbox" (json-parse-buffer :false-object nil))))
+            (and (hash-table-p sandbox)
+                 (eq (gethash "enabled" sandbox) t)
+                 (eq (gethash "failIfUnavailable" sandbox) t)
+                 (null (gethash "allowUnsandboxedCommands" sandbox t)))))
+      (error nil))))
 
 (defun claude-queue--project-root-p (root)
   "Non-nil when ROOT lies in a project as the emacs MCP server sees it.
@@ -565,11 +563,10 @@ directory."
 (defun claude-queue--denied-tools (root)
   "The deny floor for a dispatch rooted at ROOT.
 `claude-queue-denied-tools' less `claude-queue-sandboxed-tools' when
-ROOT is a project checkout enrolled in a sandbox profile, plus
+ROOT is a project and the sandbox profile applies, plus
 `claude-queue-bare-root-denied-tools' when ROOT is no project.  The
-sandbox lift needs the project: the sandbox tool only enrolls git
-roots, so a binding file found under a bare directory is not an
-enrollment and lifts nothing."
+sandbox lift needs the project: a bare directory would be the whole
+writable territory of every sandboxed command, so it lifts nothing."
   (let ((project (claude-queue--project-root-p root)))
     (append (if (and project (claude-queue--sandboxed-p root))
                 (seq-remove (lambda (tool)
@@ -835,8 +832,8 @@ process."
 
 ;; A Codex or OpenCode task is a process this Emacs runs: the agent's
 ;; headless command, from the task root, through the command the
-;; agent's module installs (so a checkout enrolled in agent-sandbox
-;; runs it whole inside its sandbox).  Its JSON event stream goes to a
+;; agent's module installs (which, with agent-sandbox enabled, runs it
+;; inside the sandbox profile).  Its JSON event stream goes to a
 ;; log file under `claude-queue-log-directory', which is the
 ;; transcript of the task; the first event names the agent's session,
 ;; which `a' resumes in a terminal.  The registry entry carries :agent, :log, :session and
@@ -868,8 +865,8 @@ process."
 
 (defun claude-queue--managed-confinement (root)
   "How a Codex or OpenCode task rooted at ROOT is confined.
-`sandboxed' when ROOT is a project checkout enrolled in agent-sandbox,
-whose sandbox then confines the whole agent; `project' for any other
+`sandboxed' when ROOT is a project and the sandbox profile applies,
+which then confines the agent; `project' for any other
 project, where the agent's permission settings confine it; `bare' when
 ROOT is no project, which grants no disk writes (see
 `claude-queue-bare-root-denied-tools')."

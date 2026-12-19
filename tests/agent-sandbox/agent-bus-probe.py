@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Run by real Codex inside its native command sandbox, and by real Claude
-Code inside its Bash sandbox, in a checkout enrolled with the
-agent-sandbox module `agent-bus`, under Nix check.
+Code inside its Bash sandbox, under a profile with the agent-sandbox
+module `agent-bus`, under Nix check.
 
 The daemon runs outside the sandbox under socket activation, and the test
 registered the participant `probe-session` before Codex started."""

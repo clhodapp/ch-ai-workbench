@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: MIT
-"""Composition: the set of sandbox modules a checkout chose, turned into
-one settings fragment.
+"""Composition: a set of sandbox modules turned into one settings
+fragment.
 
 The home-manager module compiles every declared sandbox module into a
 *part* (the grants it declares) and the always-present runtime into the
-*base* part (the shells and helpers). Nix cannot
-know which combinations checkouts will choose, so the combination happens
-here, at enroll and sync time, by union:
+*base* part (the shells and helpers). The registry names the modules of
+the *profile*: every declared module except those only agents add. The
+home-manager module composes the profile when it builds
+(``agent-sandbox profile``), and ``agent-sandbox run`` composes the
+profile plus the agent's modules for each run. Composition is a union:
 
-- Modules are resolved from the checkout's chosen names plus the
-  registry's ``baseModules``, following each module's ``requires``.
+- Modules are resolved from the given names, following each module's
+  ``requires``.
 - Every list grant (read and write paths, domains, excluded commands, unix
   sockets) is the union of the modules' lists. ``null`` in every module
   leaves the key out of the fragment; a list in any module puts it in.
@@ -17,7 +19,7 @@ here, at enroll and sync time, by union:
   the Claude Code process, the user's profile.
 - Environment variables and settings passthrough merge; two modules that
   set the same variable or settings scalar to different values are an
-  error, reported at enroll time.
+  error, reported when the profile builds.
 
 A unix-socket allowlist is enforced by the base part's socket shell, a
 Landlock wrapper that reads the allowlist from ``SOCKETS_ENV_VAR`` in the
@@ -28,10 +30,8 @@ a command cannot widen the allowlist for itself or its children.
 A device list reaches the sandbox the same way: the base part's bwrap
 wrapper reads it from ``DEVICES_ENV_VAR`` and binds each listed device
 node into every sandbox it builds. The variable is in every fragment,
-empty when no module lists a device. Claude Code applies a changed env
-value to a running session, while a removed variable lingers until the
-next launch, so an empty value is what makes dropping a device module
-take effect at once.
+empty when no module lists a device, and its presence is what tells the
+wrapper that it builds a sandbox of this profile.
 """
 
 from __future__ import annotations
@@ -76,10 +76,15 @@ def check_known(registry: dict[str, Any], names: list[str]) -> None:
         )
 
 
+def profile_modules(registry: dict[str, Any]) -> list[str]:
+    """The modules of the profile, as the registry names them."""
+    return sorted(registry.get("profile") or [])
+
+
 def resolve(registry: dict[str, Any], chosen: list[str]) -> dict[str, dict[str, Any]]:
-    """The chosen modules plus ``baseModules``, closed over ``requires``.
-    Returns the loaded parts keyed by module name."""
-    pending = list(registry.get("baseModules") or []) + list(chosen)
+    """The given modules closed over ``requires``. Returns the loaded
+    parts keyed by module name."""
+    pending = list(chosen)
     check_known(registry, pending)
     parts: dict[str, dict[str, Any]] = {}
     while pending:
@@ -124,17 +129,12 @@ def _merge_settings(dst: dict[str, Any], src: dict[str, Any], owner: str, where:
         elif dst[key] != value:
             raise ToolError(
                 f"module '{owner}' sets settings key {path} to {value!r}, "
-                f"which another chosen module sets to {dst[key]!r}"
+                f"which another module sets to {dst[key]!r}"
             )
 
 
-def compose(
-    registry: dict[str, Any], chosen: list[str], checkout_env: dict[str, str] | None = None
-) -> dict[str, Any]:
-    """The settings fragment for a checkout that chose ``chosen``.
-    ``checkout_env`` carries the variables only the caller knows (the
-    checkout root); they go into the fragment before its size is
-    checked, so the checked fragment is the one applied."""
+def compose(registry: dict[str, Any], chosen: list[str]) -> dict[str, Any]:
+    """The settings fragment of the modules ``chosen``."""
     base = load_part(registry.get("base"), "the base part")
     parts = resolve(registry, chosen)
     names = sorted(parts)
@@ -179,13 +179,9 @@ def compose(
             if key in env and env[key] != value:
                 raise ToolError(
                     f"module '{name}' sets env {key}={value!r}, which another "
-                    f"chosen module (or the runtime) sets to {env[key]!r}"
+                    f"module (or the runtime) sets to {env[key]!r}"
                 )
             env[key] = value
-    # The home-manager module rejects a part whose env names one of
-    # these, so they cannot collide with a module's variables.
-    env.update(checkout_env or {})
-
     sandbox: dict[str, Any] = {
         "enabled": True,
         "failIfUnavailable": True,
@@ -220,9 +216,25 @@ def compose(
     size = len(json.dumps(fragment, indent=2))
     if size > FRAGMENT_LIMIT:
         raise ToolError(
-            f"the fragment for modules {', '.join(names) or '(base only)'} is "
+            f"the fragment for modules {', '.join(names) or '(none)'} is "
             f"{size} bytes (> {FRAGMENT_LIMIT}): the sandbox rules are passed "
-            "through the exec environment and hit E2BIG around 128KB; choose "
-            "fewer modules or trim their grants"
+            "through the exec environment and hit E2BIG around 128KB; trim "
+            "the modules' grants"
         )
+    return fragment
+
+
+def profile(registry: dict[str, Any]) -> dict[str, Any]:
+    """The Claude Code profile: the fragment of the profile modules, plus
+    the registry's ``jobScratch`` as a writable path (where the
+    session-start hook points a background job's scratch) and its
+    ``guards`` as paths no sandboxed command may write."""
+    fragment = compose(registry, profile_modules(registry))
+    fs = fragment["sandbox"].setdefault("filesystem", {})
+    if registry.get("jobScratch"):
+        fs["allowWrite"] = _union([fs.get("allowWrite") or [], [registry["jobScratch"]]])
+    if registry.get("guards"):
+        fs["denyWrite"] = _union([fs.get("denyWrite") or [], list(registry["guards"])])
+    if not fs:
+        del fragment["sandbox"]["filesystem"]
     return fragment

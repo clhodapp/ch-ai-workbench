@@ -9,8 +9,8 @@
 # claude-queue starts each Codex task with CLAUDE_QUEUE_TASK set to
 # the task id and writes the task's territory record under that id
 # before the process starts.  A session without the variable is not a
-# queued task, and (except for inter-chat messages and enrolled command
-# approvals) the hook prints
+# queued task, and (except for inter-chat messages and command approvals
+# under the agent-sandbox profile) the hook prints
 # nothing, so Codex decides as it would without the hook.
 # For a queued task the hook always decides:
 # with no decision Codex would hand the question to its automatic
@@ -35,32 +35,19 @@ case "$tool" in
   mcp__codex_tui__send_message_to_thread) emit allow "" ;;
 esac
 
-# Enrolled commands must stay inside the composed sandbox. PermissionRequest
-# runs only after a command needs approval; denying here covers explicit
-# escalation and automatic "retry without sandbox" without granting either.
+# Commands under the agent-sandbox profile must stay inside it.
+# PermissionRequest runs only after a command needs approval; denying here
+# covers explicit escalation and automatic "retry without sandbox" without
+# granting either. A Codex run started by `agent-sandbox run` names its
+# native policy in AGENT_SANDBOX_CODEX_POLICY, and every run reads the
+# profile from the user's Codex configuration once agent-sandbox has
+# applied it there, which its record in the state directory shows.
 # Codex serializes shell-like tools as Bash, even for exec_command.
 case "$tool" in
   Bash | exec_command | shell_command | shell | write_stdin)
-    enrolled=false
-    if [ -f "${AGENT_SANDBOX_CODEX_POLICY:-/nonexistent}" ]; then
-      enrolled=true
-    else
-      scope=$(field '.cwd')
-      case "$scope" in file:///*) scope="${scope#file://}" ;; esac
-      case "$scope" in
-        /*)
-          while [ "$scope" != / ]; do
-            if [ -f "$scope/.agent-sandbox/codex-config.json" ]; then
-              enrolled=true
-              break
-            fi
-            scope=$(dirname -- "$scope")
-          done
-          ;;
-      esac
-    fi
-    if [ "$enrolled" = true ]; then
-      emit deny "This enrolled workspace runs commands only inside its composed sandbox. Retry the command with default sandbox permissions; do not request outside-sandbox execution again. For a real denial, retain the exact error and fix the declared capability or use an appropriate isolated Nix check. No command ran through this approval request."
+    record="${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/agent-sandbox/codex-config.json"
+    if [ -f "${AGENT_SANDBOX_CODEX_POLICY:-/nonexistent}" ] || [ -f "$record" ]; then
+      emit deny "Commands run only inside the agent-sandbox profile. Retry the command with default sandbox permissions; do not request outside-sandbox execution again. For a real denial, retain the exact error and fix the declared capability or use an appropriate isolated Nix check. No command ran through this approval request."
     fi
     ;;
 esac

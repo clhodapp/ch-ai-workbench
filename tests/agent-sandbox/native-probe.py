@@ -38,7 +38,7 @@ with http.server.HTTPServer(("127.0.0.1", 0), TestHandler) as local_server:
 Path(os.environ["TMPDIR"], "native-write").write_text("allowed")
 scratch = Path(os.environ["TMPDIR"])
 assert scratch.is_symlink(), "native scratch must use the disk-backed allocation"
-assert scratch.resolve().parent == Path(os.environ["XDG_STATE_HOME"]) / "agent-sandbox/tmp"
+assert scratch.resolve().parent == Path(os.environ["XDG_CACHE_HOME"]) / "agent-sandbox/tmp"
 # Conventional temporary paths expose only this runtime's granted scratch.
 assert not Path("/tmp/agent-sandbox-host-temp-marker").exists()
 for directory in ("/tmp", "/var/tmp"):
@@ -81,7 +81,10 @@ explicit = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"],
 assert explicit.returncode == 0 and explicit.stdout.strip() == "explicit-test-token"
 rejected = subprocess.run(["github-auth-token", "--hostname", "other.invalid"], capture_output=True)
 assert rejected.returncode != 0 and not rejected.stdout
-for path in (Path("/build/home/outside"), root / ".agent-sandbox/binding.json",
+codex_config = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+state = Path(os.environ["XDG_STATE_HOME"]) / "agent-sandbox"
+for path in (Path("/build/home/outside"), state / "codex-config.json", state / "forged",
+             Path("/build/home/.claude/settings.json"), codex_config,
              root / ".agents/guard-probe", root / ".codex/guard-probe", root / ".aws/guard-probe",
              Path(os.environ["AGENT_SANDBOX_CODEX_POLICY"])):
     try:
@@ -109,12 +112,15 @@ with socket.socket(socket.AF_UNIX) as sock:
 
 # An empty list must narrow even a socket the parent domain permits.
 policy = json.loads(Path(os.environ["AGENT_SANDBOX_CODEX_POLICY"]).read_text())
-enrollment = tomllib.loads((root / ".codex/config.toml").read_text())
-assert enrollment["permissions"] == policy["config"]["permissions"]
-assert enrollment["shell_environment_policy"]["set"] == {
-    "SANDBOX_RUNTIME": "1", "AGENT_SANDBOX_ROOT": str(root),
-}
-assert str(Path(os.environ["TMPDIR"]).parent) not in json.dumps(enrollment)
+# Codex's user configuration holds the one profile, without the
+# checkout, which only this launch's overrides make writable.
+persisted = tomllib.loads(codex_config.read_text())
+assert persisted["default_permissions"] == "agent-sandbox"
+assert persisted["shell_environment_policy"]["set"] == {"SANDBOX_RUNTIME": "1"}
+assert str(root) not in json.dumps(persisted)
+assert policy["config"]["permissions"]["agent-sandbox"]["filesystem"][str(root)] == "write"
+assert str(Path(os.environ["TMPDIR"]).parent) not in json.dumps(persisted)
+assert not (root / ".codex/config.toml").exists()
 blocked_credential = subprocess.run([
     policy["landlock"], "--restrict-sockets", "--socket-fallback", "closed", "--",
     "gh", "auth", "token", "--hostname", "github.com",

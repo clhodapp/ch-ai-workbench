@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """`agent-sandbox run`: the srt settings and the command a whole agent
-runs under, composed from the modules of the checkout and the modules of the agent."""
+runs under, composed from the profile and the modules of the agent."""
 
 import json
 import io
@@ -15,10 +15,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_sandbox.cli import main
-from agent_sandbox.codex import permission_profile_id
+from agent_sandbox.codex import PROFILE
 from agent_sandbox.files import ToolError
-from agent_sandbox.run import grant_socket, native_enrollment_root, prepare, sandboxed_command, srt_settings
+from agent_sandbox.run import grant_socket, prepare, sandboxed_command, srt_settings
 from fixtures import BASE, WORK, write_registry
 
 AGENT_PART = {
@@ -38,7 +37,7 @@ RUN_BASE = {**BASE, "setsid": "/nix/store/util-linux/bin/setsid", "bwrap": "/nix
 
 EXTRA = {
     "srt": "/nix/store/srt/bin/srt",
-    "guards": [".claude/settings.local.json", ".agent-sandbox/binding.json", "/state/expiring.json"],
+    "guards": ["/home/u/.claude/settings.json", "/home/u/.config/agent-sandbox", "/home/u/.local/state/agent-sandbox"],
     "agents": {
         "coder": {
             "modules": ["agent"],
@@ -59,18 +58,15 @@ class RunTest(unittest.TestCase):
         self.runtime = tmp / "runtime"
         self.agent_state = tmp / "home" / ".agent"
         self.agent_part = {**AGENT_PART, "allowWrite": [str(self.agent_state)]}
-        write_registry(
-            self.config,
-            {"work": WORK, "agent": self.agent_part, "sockets": SOCKETS_PART},
-            base=RUN_BASE,
-            extra=EXTRA,
-        )
+        self.write({"work": WORK, "agent": self.agent_part})
+        self.codex_home = tmp / "codex-home"
         self.env = mock.patch.dict(
             os.environ,
             {
                 "AGENT_SANDBOX_CONFIG": str(self.config),
                 "AGENT_SANDBOX_STATE": str(tmp / "state"),
                 "XDG_RUNTIME_DIR": str(self.runtime),
+                "CODEX_HOME": str(self.codex_home),
             },
         )
         self.env.start()
@@ -79,17 +75,31 @@ class RunTest(unittest.TestCase):
         self.env.stop()
         self._tmp.cleanup()
 
-    def enroll(self, *modules):
-        self.assertEqual(main(["enroll", "-C", str(self.root), *modules, "--quiet"]), 0)
+    def write(self, modules, base=RUN_BASE, extra=EXTRA):
+        write_registry(self.config, modules, base=base, extra=extra)
 
-    def test_unenrolled_checkout_runs_unchanged(self):
-        self.assertIsNone(prepare("coder", ["/bin/coder"], self.root, False))
+    def write_codex(self, modules=None, agent="codex", **agent_spec):
+        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
+        self.write(modules or {"work": WORK, "agent": self.agent_part}, base=base,
+                   extra={**EXTRA, "agents": {agent: {"backend": "codex", "modules": ["agent"], **agent_spec}}})
 
-    def test_outside_any_checkout_runs_unchanged(self):
-        self.assertIsNone(prepare("coder", ["/bin/coder"], Path("/"), False))
+    def test_a_directory_outside_any_checkout_is_writable(self):
+        plain = self.root.parent / "plain"
+        plain.mkdir()
+        argv, _, _ = prepare("coder", ["/bin/coder"], plain, False)
+        self.assertEqual(json.loads(Path(argv[2]).read_text())["filesystem"]["allowWrite"][0], str(plain))
 
-    def test_enrolled_checkout_runs_under_srt(self):
-        self.enroll("work")
+    def test_the_nearest_checkout_above_the_directory_is_writable(self):
+        nested = self.root / "src" / "deep"
+        nested.mkdir(parents=True)
+        argv, _, _ = prepare("coder", ["/bin/coder"], nested, False)
+        self.assertEqual(json.loads(Path(argv[2]).read_text())["filesystem"]["allowWrite"][0], str(self.root))
+
+    def test_the_root_directory_is_never_writable(self):
+        with self.assertRaisesRegex(ToolError, "writable"):
+            prepare("coder", ["/bin/coder"], Path("/"), False)
+
+    def test_runs_under_srt_with_the_profile_and_the_agent_modules(self):
         argv, env, server = prepare("coder", ["/bin/coder", "exec", "hi"], self.root, False)
         self.assertIsNone(server)
         self.assertNotIn("AGENT_SANDBOX_EMACS_MCP", env)
@@ -107,19 +117,13 @@ class RunTest(unittest.TestCase):
         # A granted directory that did not exist is created before the
         # sandbox starts, because srt can grant only a path that exists.
         self.assertTrue(self.agent_state.is_dir())
-        self.assertEqual(
-            fs["denyWrite"],
-            [
-                str(self.root / ".claude/settings.local.json"),
-                str(self.root / ".agent-sandbox/binding.json"),
-                "/state/expiring.json",
-            ],
-        )
+        self.assertEqual(fs["denyWrite"], EXTRA["guards"])
         self.assertEqual(settings["network"]["allowedDomains"], ["api.example.com"])
         self.assertEqual(settings["bwrapPath"], "/nix/store/bwrap-wrapper/bin/bwrap")
         # The agent runs with the launcher's PATH.
         self.assertEqual(env["PATH"], os.environ["PATH"])
-        self.assertEqual(env["AGENT_SANDBOX_ROOT"], str(self.root))
+        self.assertNotIn("AGENT_SANDBOX_ROOT", env)
+        self.assertEqual(env["AGENT_SANDBOX_DEVICES"], "")
         self.assertEqual(env["CODER_PATH"], "/nix/store/shim/bin/coder")
         self.assertTrue(Path(env["TMPDIR"]).is_dir())
         self.assertEqual(env["CLAUDE_CODE_TMPDIR"], env["TMPDIR"])
@@ -132,7 +136,6 @@ class RunTest(unittest.TestCase):
         self.assertNotIn("bwrapPath", settings)
 
     def test_unknown_agent_is_an_error(self):
-        self.enroll("work")
         with self.assertRaises(ToolError):
             prepare("nobody", ["/bin/x"], self.root, False)
 
@@ -142,41 +145,63 @@ class RunTest(unittest.TestCase):
         self.assertTrue(settings["network"]["allowLocalBinding"])
 
     def test_codex_uses_native_profile_without_parent_landlock(self):
-        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
-        write_registry(self.config, {"work": WORK, "agent": self.agent_part}, base=base,
-                       extra={**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}})
-        self.enroll("work")
+        self.write_codex()
         argv, env, server = prepare("codex", ["/bin/codex", "exec", "hi"], self.root, False)
         self.assertIsNone(server)
         self.assertEqual(argv[0], "/bin/codex")
         self.assertEqual(argv[-2:], ["exec", "hi"])
         self.assertNotIn(BASE["socketShell"], argv)
         self.assertNotIn('sandbox_mode="danger-full-access"', argv)
-        self.assertIn(f'default_permissions="{permission_profile_id(self.root)}"', argv)
+        self.assertIn(f'default_permissions="{PROFILE}"', argv)
         policy = json.loads(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).read_text())
         self.assertEqual(policy["sockets"], [])
         self.assertEqual(policy["config"]["approval_policy"], "on-request")
         shell_env = policy["config"]["shell_environment_policy"]["set"]
         self.assertEqual(shell_env["TMPDIR"], env["TMPDIR"])
         self.assertEqual(shell_env["TMPPREFIX"], str(Path(env["TMPDIR"]) / "zsh"))
+        self.assertNotIn("AGENT_SANDBOX_ROOT", shell_env)
+        self.assertEqual(policy["command_env"], {"SANDBOX_RUNTIME": "1"})
         wrapper = Path(env["PATH"].split(":")[0]) / "bwrap"
         self.assertIn("codex-bwrap --policy", wrapper.read_text())
         self.assertNotIn(str(wrapper.parent), policy["path"])
-        persisted = tomllib.loads((self.root / ".codex/config.toml").read_text())
-        self.assertEqual(persisted["permissions"], policy["config"]["permissions"])
-        self.assertEqual(persisted["shell_environment_policy"]["set"], {
-            "SANDBOX_RUNTIME": "1", "AGENT_SANDBOX_ROOT": str(self.root),
-        })
         self.assertEqual(policy["path"], os.environ["PATH"])
+        launch = policy["config"]["permissions"][PROFILE]["filesystem"]
+        self.assertEqual(launch[str(self.root)], "write")
+        self.assertEqual(launch[str(self.codex_home / "config.toml")], "read")
+        self.assertEqual(launch["/home/u/.local/state/agent-sandbox"], "read")
+
+    def test_codex_keeps_one_profile_without_a_checkout_in_its_user_config(self):
+        self.write_codex()
+        self.codex_home.mkdir()
+        config = self.codex_home / "config.toml"
+        config.write_text('# user preference\nmodel = "chosen-model"\n')
+        _, env, _ = prepare("codex", ["/bin/codex"], self.root, False)
+        persisted = tomllib.loads(config.read_text())
+        self.assertEqual(persisted["model"], "chosen-model")
+        self.assertIn("# user preference", config.read_text())
+        self.assertEqual(persisted["default_permissions"], PROFILE)
+        self.assertEqual(list(persisted["permissions"]), [PROFILE])
+        self.assertEqual(persisted["shell_environment_policy"]["set"], {"SANDBOX_RUNTIME": "1"})
+        self.assertNotIn(str(self.root), json.dumps(persisted))
         self.assertNotIn(str(Path(env["TMPDIR"]).parent), json.dumps(persisted))
+        self.assertFalse((self.root / ".codex").exists())
+        # A run in another checkout leaves the same profile.
+        other = self.root.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        prepare("codex", ["/bin/codex"], other, False)
+        self.assertEqual(tomllib.loads(config.read_text()), persisted)
+        # A changed module reaches the profile at the next run.
+        self.write_codex({"work": WORK, "agent": {**self.agent_part, "allowedDomains": ["new.example.com"]}})
+        prepare("codex", ["/bin/codex"], self.root, False)
+        domains = tomllib.loads(config.read_text())["permissions"][PROFILE]["network"]["domains"]
+        self.assertEqual(domains, {"new.example.com": "allow"})
 
     def test_codex_disk_scratch_keeps_runtime_control_path(self):
         disk = self.root.parent / "disk-scratch"
         base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock",
                 "nativeTmpRoot": str(disk)}
-        write_registry(self.config, {"work": WORK, "agent": self.agent_part}, base=base,
-                       extra={**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}})
-        self.enroll("work")
+        self.write({"work": WORK, "agent": self.agent_part}, base=base,
+                   extra={**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}})
         _, env, _ = prepare("codex", ["/bin/codex"], self.root, False)
         scratch = Path(env["TMPDIR"])
         self.assertTrue(scratch.is_symlink())
@@ -187,60 +212,14 @@ class RunTest(unittest.TestCase):
         self.assertEqual(again["TMPDIR"], str(scratch))
         self.assertEqual((scratch / "preserved").read_text(), "live")
 
-    def test_codex_enrollment_stays_out_of_git_status(self):
-        # The fixture's bare `.git` directory is enough for root discovery
-        # but not for `git rev-parse`; make it a real repository.
-        shutil.rmtree(self.root / ".git")
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
-        write_registry(self.config, {"work": WORK, "agent": self.agent_part}, base=base,
-                       extra={**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}})
-        self.enroll("work")
-        self.enroll("work")
-        self.assertTrue((self.root / ".codex/config.toml").is_file())
-        exclude = (self.root / ".git/info/exclude").read_text()
-        self.assertEqual(exclude.splitlines().count("/.codex/config.toml"), 1)
-        status = subprocess.run(["git", "-C", str(self.root), "status", "--porcelain", "--", ".codex"],
-                                capture_output=True, text=True, check=True).stdout
-        self.assertEqual(status, "")
-
     def test_codex_acp_child_gets_the_same_native_profile(self):
-        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
-        write_registry(self.config, {"work": WORK, "agent": self.agent_part}, base=base,
-                       extra={**EXTRA, "agents": {"codex-acp": {
-                           "backend": "codex", "modules": ["agent"], "env": {"CODEX_PATH": "/bin/native-child"}}}})
-        self.enroll("work")
+        self.write_codex(agent="codex-acp", env={"CODEX_PATH": "/bin/native-child"})
         argv, env, _ = prepare("codex-acp", ["/bin/codex-acp"], self.root, False)
         self.assertEqual(argv, ["/bin/codex-acp"])
         self.assertEqual(env["CODEX_PATH"], "/bin/native-child")
         self.assertTrue(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).is_file())
 
-    def test_sync_and_abandon_update_native_enrollment_without_runtime_state(self):
-        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
-        extra = {**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}}
-        write_registry(self.config, {"work": WORK, "agent": self.agent_part}, base=base, extra=extra)
-        (self.root / ".codex").mkdir()
-        config = self.root / ".codex/config.toml"
-        config.write_text('# user preference\nmodel = "chosen-model"\n')
-        self.enroll("work")
-        updated = {**self.agent_part, "allowedDomains": ["new.example.com"]}
-        write_registry(self.config, {"work": WORK, "agent": updated}, base=base, extra=extra)
-        self.assertEqual(main(["sync", "-C", str(self.root), "--quiet"]), 0)
-        value = tomllib.loads(config.read_text())
-        domains = value["permissions"][permission_profile_id(self.root)]["network"]["domains"]
-        self.assertEqual(domains["new.example.com"], "allow")
-        self.assertNotIn("api.example.com", domains)
-        self.assertFalse(self.runtime.exists())
-        self.assertEqual(main(["abandon", "-C", str(self.root), "--quiet"]), 0)
-        self.assertEqual(tomllib.loads(config.read_text()), {"model": "chosen-model"})
-        self.assertIn("# user preference", config.read_text())
-
-    def test_native_worktree_inherits_primary_enrollment_and_git_metadata(self):
-        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
-        extra = {**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}}
-        write_registry(self.config, {"work": {**WORK, "allowGit": True}, "agent": self.agent_part},
-                       base=base, extra=extra)
-        self.enroll("work")
+    def test_native_worktree_gets_its_own_git_metadata(self):
         linked = self.root.parent / "linked"
         linked.mkdir()
         metadata = self.root / ".git/worktrees/linked"
@@ -248,71 +227,48 @@ class RunTest(unittest.TestCase):
         (linked / ".git").write_text(f"gitdir: {metadata}\n")
         (metadata / "commondir").write_text("../..\n")
         (metadata / "gitdir").write_text(str(linked / ".git"))
-        self.assertEqual(native_enrollment_root(linked), self.root)
+        # Without a module that allows git writes, only the worktree is
+        # writable.
+        self.write_codex()
         _, env, _ = prepare("codex", ["/bin/codex"], linked, False)
-        profile = tomllib.loads((linked / ".codex/config.toml").read_text())
-        fs = profile["permissions"][permission_profile_id(linked)]["filesystem"]
-        self.assertEqual(fs[str(self.root / ".git")], "write")
-        self.assertEqual(fs[str(metadata)], "write")
+        fs = json.loads(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).read_text())["config"]["permissions"][PROFILE]["filesystem"]
         self.assertEqual(fs[str(linked)], "write")
-        self.assertEqual(fs[str(linked / ".agent-sandbox/binding.json")], "read")
-        self.assertFalse((linked / ".agent-sandbox/binding.json").exists())
-        self.assertEqual(main(["sync", "-C", str(linked), "--quiet"]), 0)
-        self.assertEqual(tomllib.loads((linked / ".codex/config.toml").read_text()), profile)
-        # Native missing-file guards may leave a zero-byte placeholder,
-        # including while another command is using that guarded path.
-        (linked / ".agent-sandbox/binding.json").write_text("")
-        self.assertEqual(native_enrollment_root(linked), self.root)
-        self.assertEqual(main(["sync", "-C", str(linked), "--quiet"]), 0)
+        self.assertNotIn(str(self.root / ".git"), fs)
+        # With one, its git directories outside it are writable too, for
+        # this launch only.
+        self.write_codex({"work": {**WORK, "allowGit": True}, "agent": self.agent_part})
+        _, env, _ = prepare("codex", ["/bin/codex"], linked, False)
+        policy = json.loads(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).read_text())
+        fs = policy["config"]["permissions"][PROFILE]["filesystem"]
+        self.assertEqual(fs[str(linked)], "write")
+        self.assertEqual(fs[str(metadata)], "write")
+        self.assertEqual(fs[str(self.root / ".git")], "write")
+        persisted = tomllib.loads((self.codex_home / "config.toml").read_text())
+        self.assertNotIn(str(linked), json.dumps(persisted))
+        self.assertNotIn(str(self.root / ".git"), json.dumps(persisted))
+        # A pointer whose registration does not point back names nothing.
         (metadata / "gitdir").write_text(str(self.root / ".git"))
-        with self.assertRaises(ToolError):
-            native_enrollment_root(linked)
-        (metadata / "gitdir").write_text(str(linked / ".git"))
-        # Changing the primary enrollment must eagerly propagate both
-        # additions and removals without a separate worktree sync.
-        parts = {"work": {**WORK, "allowGit": True}, "agent": self.agent_part,
-                 "internet": {"allowedDomains": ["*"]}}
-        write_registry(self.config, parts, base=base, extra=extra)
-        self.assertEqual(main(["add", "-C", str(self.root), "internet", "--quiet"]), 0)
-        updated = tomllib.loads((linked / ".codex/config.toml").read_text())
-        self.assertEqual(updated["permissions"][permission_profile_id(linked)]["network"]["domains"]["*"], "allow")
-        self.assertEqual(main(["drop", "-C", str(self.root), "internet", "--quiet"]), 0)
-        updated = tomllib.loads((linked / ".codex/config.toml").read_text())
-        self.assertNotIn("*", updated["permissions"][permission_profile_id(linked)]["network"]["domains"])
-        # Primary abandonment clears inherited grants; re-enrollment must
-        # still recognize a native empty guard left in the worktree.
-        self.assertEqual(main(["abandon", "-C", str(self.root), "--quiet"]), 0)
-        self.assertNotIn("permissions", tomllib.loads((linked / ".codex/config.toml").read_text()))
-        self.assertEqual(main(["enroll", "-C", str(self.root), "work", "--quiet"]), 0)
-        self.assertIn("permissions", tomllib.loads((linked / ".codex/config.toml").read_text()))
-        # An explicit local abandonment stops inheritance.
-        self.assertEqual(main(["enroll", "-C", str(linked), "work", "--quiet"]), 0)
-        self.assertEqual(main(["abandon", "-C", str(linked), "--quiet"]), 0)
-        self.assertIsNone(prepare("codex", ["/bin/codex"], linked, False))
-        before = (linked / ".codex/config.toml").read_text()
-        self.assertEqual(main(["add", "-C", str(self.root), "internet", "--quiet"]), 0)
-        self.assertEqual((linked / ".codex/config.toml").read_text(), before)
+        _, env, _ = prepare("codex", ["/bin/codex"], linked, False)
+        fs = json.loads(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).read_text())["config"]["permissions"][PROFILE]["filesystem"]
+        self.assertNotIn(str(metadata), fs)
 
-    def test_git_pointer_without_back_registration_cannot_inherit(self):
-        self.enroll("work")
-        linked = self.root.parent / "unregistered"
-        linked.mkdir()
-        metadata = self.root / ".git/worktrees/forged"
-        metadata.mkdir(parents=True)
-        (linked / ".git").write_text(f"gitdir: {metadata}\n")
-        (metadata / "commondir").write_text("../..\n")
-        (metadata / "gitdir").write_text(str(self.root / ".git"))
-        self.assertEqual(native_enrollment_root(linked), linked)
+    def test_a_submodule_gets_its_git_directory(self):
+        self.write({"work": {**WORK, "allowGit": True}, "agent": self.agent_part})
+        child = self.root / "child"
+        child.mkdir()
+        modules = self.root / ".git/modules/child"
+        modules.mkdir(parents=True)
+        (child / ".git").write_text("gitdir: ../.git/modules/child\n")
+        (modules / "config").write_text("[core]\n\tworktree = ../../../child\n")
+        argv, _, _ = prepare("coder", ["/bin/coder"], child, False)
+        write = json.loads(Path(argv[2]).read_text())["filesystem"]["allowWrite"]
+        self.assertEqual(write[:2], [str(child), str(modules)])
 
     def test_git_metadata_permission_follows_module_dependencies(self):
-        base = {**RUN_BASE, "cli": "/bin/agent-sandbox", "landlock": "/bin/landlock"}
         work = {**WORK, "requires": ["git"]}
-        write_registry(self.config, {"work": work, "git": {**WORK, "allowGit": True},
-                                     "agent": self.agent_part}, base=base,
-                       extra={**EXTRA, "agents": {"codex": {"backend": "codex", "modules": ["agent"]}}})
-        self.enroll("work")
+        self.write_codex({"work": work, "git": {**WORK, "allowGit": True}, "agent": self.agent_part})
         _, env, _ = prepare("codex", ["/bin/codex"], self.root, False)
-        fs = json.loads(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).read_text())["config"]["permissions"][permission_profile_id(self.root)]["filesystem"]
+        fs = json.loads(Path(env["AGENT_SANDBOX_CODEX_POLICY"]).read_text())["config"]["permissions"][PROFILE]["filesystem"]
         self.assertEqual(fs[str(self.root / ".git")], "write")
 
     def test_terminal_runs_through_setsid(self):
@@ -320,7 +276,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(cmd, ["/nix/store/util-linux/bin/setsid", "-w", "-c", "/bin/a", "x"])
 
     def test_socket_allowlist_narrows_the_agent_itself(self):
-        self.enroll("work", "sockets")
+        self.write({"work": WORK, "agent": self.agent_part, "sockets": SOCKETS_PART})
         argv, _, _ = prepare("coder", ["/bin/coder"], self.root, True)
         cmd = argv[4:]
         self.assertEqual(cmd[:3], ["/nix/store/util-linux/bin/setsid", "-w", "-c"])
@@ -333,13 +289,7 @@ class RunTest(unittest.TestCase):
     def test_emacs_mcp_is_served_on_a_socket_of_the_run(self):
         # A bridge that reports where it runs and echoes one line.
         bridge = [sys.executable, "-c", "import os, sys; print(os.getcwd()); print(sys.stdin.readline().strip())"]
-        write_registry(
-            self.config,
-            {"work": WORK, "agent": self.agent_part},
-            base=RUN_BASE,
-            extra={**EXTRA, "emacsMcp": bridge},
-        )
-        self.enroll("work")
+        self.write({"work": WORK, "agent": self.agent_part}, extra={**EXTRA, "emacsMcp": bridge})
         argv, env, server = prepare("coder", ["/bin/coder"], self.root, False)
         self.addCleanup(server.close)
         sock_path = env["AGENT_SANDBOX_EMACS_MCP"]
@@ -376,7 +326,6 @@ class RunTest(unittest.TestCase):
         self.assertEqual(fragment["env"]["AGENT_SANDBOX_UNIX_SOCKETS"], "/run/a.sock\n/run/x.sock")
 
     def test_dead_runs_are_pruned(self):
-        self.enroll("work")
         stale = self.runtime / "agent-sandbox" / "run-999999999" / "tmp"
         stale.mkdir(parents=True)
         (stale / "f").write_text("x")
@@ -385,7 +334,6 @@ class RunTest(unittest.TestCase):
 
 
     def test_cleanup_failure_does_not_prevent_a_new_run(self):
-        self.enroll("work")
         stale = self.runtime / "agent-sandbox/run-999999999/tmp"
         stale.mkdir(parents=True)
         with mock.patch("agent_sandbox.run.shutil.rmtree", side_effect=PermissionError("read-only build tree")), \
@@ -396,7 +344,6 @@ class RunTest(unittest.TestCase):
         self.assertIn("continuing launch", errors.getvalue())
 
     def test_cleanup_does_not_follow_a_run_symlink(self):
-        self.enroll("work")
         outside = self.root.parent / "outside-scratch"
         outside.mkdir()
         marker = outside / "keep"
@@ -408,7 +355,6 @@ class RunTest(unittest.TestCase):
         self.assertEqual(marker.read_text(), "keep")
 
     def test_native_helpers_survive_dashboard_launcher_exit(self):
-        self.enroll("work")
         old = self.runtime / "agent-sandbox/run-2147483647"
         (old / "tmp").mkdir(parents=True)
         (old / "codex.json").write_text("{}")
@@ -418,7 +364,6 @@ class RunTest(unittest.TestCase):
         self.assertEqual((old / "tmp/still-in-use").read_text(), "shared-server thread")
 
     def test_read_only_build_directory_does_not_block_startup(self):
-        self.enroll("work")
         locked = self.runtime / "agent-sandbox/run-999999999/tmp/build/src"
         locked.mkdir(parents=True)
         (locked / "purifier_native.cc").write_text("source")

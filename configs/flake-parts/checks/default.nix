@@ -69,8 +69,8 @@
 
       # Sandbox modules covering each composition rule the CLI
       # applies to real parts: a plain module, one that requires
-      # another, a base module, a unix socket, and one that grants
-      # nix. The check composes parts, not a live sandbox.
+      # another, a unix socket, one that grants nix, and modules only
+      # agents add. The check composes parts, not a live sandbox.
       sandboxModules = {
         enable = true;
         # A sandbox-runtime library that records what the launcher of
@@ -97,13 +97,14 @@
             async reset() {},
           };
         '';
-        # An agent that runs whole inside the sandbox, adding the
-        # searcher to the checkout's modules.
+        # Agents that run whole inside the sandbox, adding the
+        # searcher and the open internet to the profile.
         agents.probe = {
           modules = [ "search" ];
           args = [ "--inside" ];
           env.PROBE_AGENT = "set";
         };
+        agents.wide.modules = [ "internet" ];
         modules = {
           search = {
             description = "a searcher";
@@ -132,7 +133,6 @@
             "/dev/agent-sandbox-absent"
           ];
         };
-        baseModules = [ "agent" ];
         # A program whose ExecStart words carry a $ (systemd
         # expands it unless doubled) and a passed variable.
         trustedExecutables.greet = {
@@ -152,15 +152,33 @@
         (inputs.home-manager.lib.homeManagerConfiguration {
           inherit pkgs;
           modules = [
+            self.modules.homeManager.claude-code
             self.modules.homeManager.agent-sandbox
             {
               home.username = "tester";
               home.homeDirectory = "/home/tester";
               home.stateVersion = "25.05";
+              ch-ai-workbench.claude-code.enable = true;
               ch-ai-workbench.agent-sandbox = sandboxModules;
             }
           ];
         }).config;
+      # The activation entries that merge the profile into
+      # ~/.claude/settings.json and provision and migrate, rewritten
+      # from the home directory of `tester` to /build/home, which a
+      # build can write.
+      sandboxActivation =
+        lib.concatMapStrings
+          (
+            name:
+            builtins.replaceStrings [ "/home/tester" ] [ "/build/home" ]
+              sandboxConfiguration.home.activation.${name}.data
+            + "\n"
+          )
+          [
+            "claudeCodeSettings"
+            "agentSandbox"
+          ];
       sandboxHomeFiles = sandboxConfiguration.home-files;
       # The bin directory of the profile the configuration installs,
       # where the wrappers and the trusted-executable stubs are.
@@ -486,7 +504,7 @@
       ];
 
       # A home-manager configuration whose Codex and OpenCode run
-      # whole inside the sandbox of a checkout under the real srt, against a mock model API on
+      # inside the profile, OpenCode under the real srt, against a mock model API on
       # 127.0.0.2. srt sends a sandboxed request through its proxy
       # unless the host is localhost or 127.0.0.1, and lets the
       # proxy reach a loopback address only when the address is
@@ -761,10 +779,18 @@
             '';
 
         # The CLI composing the parts the home-manager module
-        # builds, end to end: the registry and parts come from the
-        # files of a real home-manager configuration, with the
-        # home directory paths of the registry pointed at those files.
+        # builds, end to end: the registry, the parts and the profile
+        # come from the files of a real home-manager configuration,
+        # and activation merges the profile into a settings file
+        # Claude Code already wrote.
         agent-sandbox-compose =
+          assert builtins.all
+            (rule: builtins.elem rule sandboxConfiguration.ch-ai-workbench.claude-code.permissions.deny)
+            [
+              "Edit(//home/tester/.claude/settings.json)"
+              "Edit(//home/tester/.config/agent-sandbox/**)"
+              "Edit(//home/tester/.local/state/agent-sandbox/**)"
+            ];
           pkgs.runCommand "agent-sandbox-compose"
             {
               nativeBuildInputs = [
@@ -776,32 +802,52 @@
               ];
             }
             ''
-              export HOME="$TMPDIR"
-              export AGENT_SANDBOX_CONFIG="$TMPDIR/config"
-              mkdir "$AGENT_SANDBOX_CONFIG"
-              sed 's|/home/tester/.config|${sandboxHomeFiles}/.config|g' \
-                ${sandboxHomeFiles}/.config/agent-sandbox/registry.json \
-                > "$AGENT_SANDBOX_CONFIG/registry.json"
+              test "$TMPDIR" = /build
+              export HOME=/build/home
+              mkdir -p "$HOME/.config"
+              export AGENT_SANDBOX_CONFIG=${sandboxHomeFiles}/.config/agent-sandbox
 
               agent-sandbox list | tee list.txt
-              grep -qx 'agent (in every enrollment)' list.txt
+              grep -qx 'agent' list.txt
               grep -qx 'github (requires git)' list.txt
               grep -qx 'nix' list.txt
-              grep -qx 'search: a searcher' list.txt
+              grep -qx 'search (for probe): a searcher' list.txt
+              grep -qx 'internet (for wide)' list.txt
 
-              git init -q repo
-              agent-sandbox enroll search github -C repo
-              settings=repo/.claude/settings.local.json
-              jq -e '.sandbox.failIfUnavailable and (.sandbox.allowUnsandboxedCommands | not)' "$settings"
-              jq -e '.sandbox.filesystem | has("denyRead") or has("allowRead") | not' "$settings"
-              jq -e '.sandbox.filesystem.allowWrite == ["/build/search-index"]' "$settings"
-              jq -e '.env | has("PATH") | not' "$settings"
-              jq -e '.sandbox.network.allowedDomains | sort == ["*.anthropic.com", "*.githubusercontent.com", "github.com"]' "$settings"
-              jq -e '.sandbox.network.allowUnixSockets == ["/run/agent.sock"] and .sandbox.network.allowAllUnixSockets' "$settings"
-              jq -e '.env.AGENT_SANDBOX_UNIX_SOCKETS == "/run/agent.sock"' "$settings"
-              jq -e '.env.AGENT_SANDBOX_DEVICES == ""' "$settings"
-              shell=$(jq -r .env.SHELL "$settings")
+              # The profile: every module but those only agents add,
+              # the job scratch writable and the guards read-only.
+              profile=$AGENT_SANDBOX_CONFIG/profile.json
+              agent-sandbox profile | jq -S . > composed.json
+              jq -S . "$profile" | diff - composed.json
+              jq -e '.sandbox.failIfUnavailable and (.sandbox.allowUnsandboxedCommands | not)' "$profile"
+              jq -e '.sandbox.filesystem | has("denyRead") or has("allowRead") | not' "$profile"
+              jq -e '.sandbox.filesystem.allowWrite == ["/home/tester/.cache/nix", "/home/tester/.cache/agent-sandbox/jobs"]' "$profile"
+              jq -e '.sandbox.filesystem.denyWrite == ["/home/tester/.claude/settings.json", "/home/tester/.config/agent-sandbox", "/home/tester/.local/state/agent-sandbox"]' "$profile"
+              jq -e '.env | has("PATH") or has("AGENT_SANDBOX_ROOT") | not' "$profile"
+              jq -e '.sandbox.network.allowedDomains | sort == ["*.anthropic.com", "*.githubusercontent.com", "github.com"]' "$profile"
+              sock=/home/tester/.local/state/agent-sandbox/trusted/greet.sock
+              jq -e --arg s "$sock" '.sandbox.network.allowUnixSockets | sort == ([$s, "/nix/var/nix/daemon-socket/socket", "/run/agent.sock", "/run/nscd/socket", "/run/systemd/userdb/io.systemd.Multiplexer"] | sort)' "$profile"
+              jq -e '.sandbox.network.allowAllUnixSockets' "$profile"
+              jq -e --arg s "$sock" '.env.AGENT_SANDBOX_UNIX_SOCKETS | split("\n") | index($s)' "$profile"
+              devices=$(jq -r .env.AGENT_SANDBOX_DEVICES "$profile")
+              test "$devices" = "$(printf '%s\n' '/dev/zer*' /dev/stdin /dev/shm /dev/agent-sandbox-absent)"
+              shell=$(jq -r .env.SHELL "$profile")
               case "$shell" in *agent-sandbox-socket-shell/bin/bash) ;; *) echo "SHELL is $shell"; exit 1 ;; esac
+
+              # Activation merges the profile into the settings Claude
+              # Code wrote, keeps their other keys, and migrates once.
+              mkdir -p "$HOME/.claude"
+              ln -s "$AGENT_SANDBOX_CONFIG" "$HOME/.config/agent-sandbox"
+              echo '{"theme": "dark", "env": {"MINE": "1"}}' > "$HOME/.claude/settings.json"
+              run() { "$@"; }
+              ${sandboxActivation}
+              settings=$HOME/.claude/settings.json
+              jq -e '.theme == "dark" and .env.MINE == "1"' "$settings"
+              jq -e --slurpfile p "$profile" '.sandbox == $p[0].sandbox' "$settings"
+              jq -e --slurpfile p "$profile" '.env.SHELL == $p[0].env.SHELL' "$settings"
+              test -e "$HOME/.local/state/agent-sandbox/migrated"
+              test -d "$HOME/.cache/agent-sandbox/jobs"
+
               # The profile holds the CLI, the sandbox tools and the
               # wrappers, which take priority over the real tools.
               for cmd in agent-sandbox socat rg which; do
@@ -812,7 +858,9 @@
                   *-openssh-*|*-gh-*|*-bubblewrap-*) echo "the profile's $cmd is not the wrapper"; exit 1 ;;
                 esac
               done
-              agent-sandbox status -C repo
+              # Inside a sandbox the ssh wrapper reads the owned copy.
+              ssh_wrapper=$(readlink -f "${sandboxProfile}/ssh")
+              grep -qF /home/tester/.local/state/agent-sandbox/creds/ssh_config "$ssh_wrapper"
 
               # The socket shell refuses an empty allowlist inside a
               # sandbox and runs commands plainly outside one.
@@ -821,23 +869,16 @@
               fi
               test "$("$shell" -c 'echo outside')" = outside
 
-              agent-sandbox add nix -C repo
-              jq -e '.sandbox.filesystem | has("denyRead") | not' "$settings"
-              jq -e '.sandbox.filesystem.allowWrite | sort == ["/build/search-index", "/home/tester/.cache/nix"]' "$settings"
-              jq -e '.sandbox.network.allowUnixSockets | sort == ["/nix/var/nix/daemon-socket/socket", "/run/agent.sock", "/run/nscd/socket", "/run/systemd/userdb/io.systemd.Multiplexer"]' "$settings"
-
-              agent-sandbox drop nix github -C repo
-              jq -e '.sandbox.network.allowedDomains == ["*.anthropic.com"]' "$settings"
-              agent-sandbox status -C repo
-
-              # A whole agent in the enrolled checkout runs under srt,
-              # with the checkout's modules and the module of the
-              # agent (the searcher), write access to the checkout, and the
-              # baseline's write guards; outside a checkout it runs
-              # unchanged.
+              # A whole agent runs under srt with the profile and the
+              # module of the agent (the searcher), write access to the
+              # checkout it starts in, and the guards. Started outside
+              # a checkout, the directory it starts in is writable; it
+              # never starts in /.
               export XDG_RUNTIME_DIR="$TMPDIR/run" SRT_PROBE="$TMPDIR/probe"
               mkdir -p "$SRT_PROBE"
-              agent-sandbox run -C repo probe -- /bin/agent work < /dev/null
+              git init -q repo
+              mkdir repo/sub
+              agent-sandbox run -C repo/sub probe -- /bin/agent work < /dev/null
               grep -q -- " '/bin/agent' '--inside' 'work'$" "$SRT_PROBE/command"
               test "$(cat "$SRT_PROBE/env")" = set
               test "$(cat "$SRT_PROBE/ask")" = none
@@ -845,39 +886,37 @@
               jq -e '.filesystem.denyRead == []' "$srt_settings"
               jq -e '.filesystem.allowWrite | index("/build/search-index")' "$srt_settings"
               jq -e --arg r "$PWD/repo" '.filesystem.allowWrite[0] == $r' "$srt_settings"
-              jq -e --arg r "$PWD/repo" '.filesystem.denyWrite | index($r + "/.agent-sandbox/binding.json")' "$srt_settings"
-              jq -e '.network.allowedDomains == ["*.anthropic.com"]' "$srt_settings"
-              jq -e '.network.allowUnixSockets == ["/run/agent.sock"]' "$srt_settings"
+              jq -e '.filesystem.denyWrite | index("/home/tester/.local/state/agent-sandbox")' "$srt_settings"
+              jq -e '.network.allowedDomains | sort == ["*.anthropic.com", "*.githubusercontent.com", "github.com"]' "$srt_settings"
+              jq -e '.network.allowUnixSockets | index("/run/agent.sock")' "$srt_settings"
               jq -e '.bwrapPath | endswith("/bin/bwrap")' "$srt_settings"
-              test "$(cd / && agent-sandbox run probe -- ${pkgs.coreutils}/bin/echo outside)" = outside
+              mkdir plain
+              agent-sandbox run -C plain probe -- /bin/agent < /dev/null
+              jq -e --arg r "$PWD/plain" '.filesystem.allowWrite[0] == $r' "$srt_settings"
+              if agent-sandbox run -C / probe -- /bin/agent < /dev/null; then
+                echo "an agent started in / ran"; exit 1
+              fi
 
               # sandbox-runtime refuses "*" among the allowed domains,
               # so the launcher takes it out and allows every other
               # host through the ask callback.
-              agent-sandbox add internet -C repo
-              agent-sandbox run -C repo probe -- /bin/agent work < /dev/null
-              jq -e '.network.allowedDomains == ["*.anthropic.com"]' "$srt_settings"
+              agent-sandbox run -C repo wide -- /bin/agent work < /dev/null
+              jq -e '.network.allowedDomains | sort == ["*.anthropic.com", "*.githubusercontent.com", "github.com"]' "$srt_settings"
               test "$(cat "$SRT_PROBE/ask")" = allow
-              agent-sandbox drop internet -C repo
 
-              # What a module allows, read from the parts the
-              # module builds, and a recorded refusal.
-              agent-sandbox show github -C repo | tee show.txt
+              # What the profile allows, module by module, read from
+              # the parts the module builds, and the shared services.
+              agent-sandbox show | tee show.txt
               grep -qx 'Network domains reachable: \*.githubusercontent.com' show.txt
-              grep -qx 'Enabling it also enables: git' show.txt
-              agent-sandbox decline nix --reason 'no store here' -C repo
-              agent-sandbox status -C repo | grep -q 'declined \[nix\]'
-
-              # A device list, and the bwrap wrapper of the profile
-              # applying it. A bwrap that prints its arguments stands
-              # in for the real one after the wrapper on PATH.
-              git init -q repo3
-              agent-sandbox enroll devices -C repo3
-              settings3=repo3/.claude/settings.local.json
-              devices=$(jq -r .env.AGENT_SANDBOX_DEVICES "$settings3")
-              test "$devices" = "$(printf '%s\n' '/dev/zer*' /dev/stdin /dev/shm /dev/agent-sandbox-absent)"
-              agent-sandbox show devices -C repo3 \
+              grep -qx 'Requires: git' show.txt
+              grep -qx 'Added only for agent runs: internet (wide), search (probe)' show.txt
+              grep -qx 'Shared services: none' show.txt
+              agent-sandbox show devices \
                 | grep -qx 'Device nodes openable: /dev/zer\*, /dev/stdin, /dev/shm, /dev/agent-sandbox-absent'
+
+              # The bwrap wrapper of the profile applying the device
+              # list. A bwrap that prints its arguments stands in for
+              # the real one after the wrapper on PATH.
               wrapper=$(readlink -f "${sandboxProfile}/bwrap")
               mkdir recorder
               printf '#!${pkgs.bash}/bin/sh\nprintf "%%s\\n" "$@"\n' > recorder/bwrap
@@ -897,8 +936,9 @@
               fi
               test "$(wrap "$devices" --version)" = --version
               test "$(wrap "" --dev /dev true)" = "$(printf '%s\n' --dev /dev true)"
-              # Outside an enrolled session the wrapper passes every
-              # call through unchanged.
+              # Without the device list variable, outside a sandbox of
+              # the profile, the wrapper passes every call through
+              # unchanged.
               test "$(PATH="''${wrapper%/*}:$PWD/recorder" "$wrapper" --dev /dev true < /dev/null)" \
                 = "$(printf '%s\n' --dev /dev true)"
               if wrap /etc/passwd --dev /dev true; then
@@ -906,29 +946,35 @@
               fi
 
               # The agent tools over stdio against the same registry.
-              # The declined module is reported without a prompt.
               {
                 echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}'
                 echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list-modules","arguments":{}}}'
-                echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"request-module","arguments":{"module":"nix","reason":"build"}}}'
-                echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"describe-module","arguments":{"module":"search"}}}'
-              } | CLAUDE_PROJECT_DIR="$PWD/repo" agent-sandbox mcp > mcp.jsonl
-              jq -s -e 'map(.id) == [1, 2, 3, 4]' mcp.jsonl
-              jq -s -e '.[1].result.content[0].text | fromjson | .modules | map({(.name): .status}) | add
-                == {agent: "enabled (base)", devices: "available", forge: "available", git: "available", github: "available", internet: "available", nix: "declined", search: "enabled"}' mcp.jsonl
-              jq -s -e '.[2].result.content[0].text | test("declined nix .*no store here")' mcp.jsonl
-              jq -s -e '.[3].result.content[0].text | fromjson | .allowWrite == ["/build/search-index"]' mcp.jsonl
+                echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe-module","arguments":{"module":"search"}}}'
+              } | agent-sandbox mcp > mcp.jsonl
+              jq -s -e 'map(.id) == [1, 2, 3]' mcp.jsonl
+              jq -s -e '.[1].result.content[0].text | fromjson | .modules | map({(.name): .profile}) | add
+                == {agent: true, devices: true, forge: true, git: true, github: true, internet: false, nix: true, search: false}' mcp.jsonl
+              jq -s -e '.[2].result.content[0].text | fromjson | .allowWrite == ["/build/search-index"] and .agents == ["probe"]' mcp.jsonl
 
-              # The plugin starts that server with both tools pinned.
+              # The plugin starts that server.
               manifest=${self.packages.${system}.agent-sandbox-plugin}/.claude-plugin/plugin.json
               test -x "$(jq -r .mcpServers.sandbox.command "$manifest")"
-              test -x "$(jq -r .mcpServers.sandbox.env.AGENT_SANDBOX_CONSENT "$manifest")"
+              test ! -e ${self.packages.${system}.agent-sandbox-plugin}/skills
+
+              # migrate takes a checkout's sandbox files out of it and
+              # keeps the keys Claude Code wrote.
+              git init -q old
+              mkdir -p old/.agent-sandbox old/.claude
+              applied='{"sandbox": {"enabled": true}, "env": {"AGENT_SANDBOX_ROOT": "/x"}}'
+              jq -n --argjson a "$applied" '{modules: ["git"], applied: $a}' > old/.agent-sandbox/binding.json
+              jq -n --argjson a "$applied" '$a + {permissions: {allow: ["Bash(ls)"]}}' > old/.claude/settings.local.json
+              agent-sandbox migrate "$PWD/old"
+              jq -e '. == {permissions: {allow: ["Bash(ls)"]}}' old/.claude/settings.local.json
+              test ! -e old/.agent-sandbox
 
               # A trusted executable: its socket and per-connection
-              # service, the grant composed into a checkout, the
-              # stub dialling the declared socket, and the service
-              # command of the unit serving a call.
-              sock=/home/tester/.local/state/agent-sandbox/trusted/greet.sock
+              # service, the stub dialling the declared socket, and the
+              # service command of the unit serving a call.
               units=${sandboxHomeFiles}/.config/systemd/user
               grep -qx "ListenStream=$sock" "$units/agent-sandbox-trusted-greet.socket"
               grep -qx 'Accept=true' "$units/agent-sandbox-trusted-greet.socket"
@@ -936,19 +982,14 @@
               grep -qx 'StandardInput=socket' "$units/agent-sandbox-trusted-greet@.service"
               grep -qx 'NoNewPrivileges=true' "$units/agent-sandbox-trusted-greet@.service"
               grep -qx 'PrivateTmp=true' "$units/agent-sandbox-trusted-greet@.service"
+              test ! -e "$units/agent-sandbox-expire.timer"
               exec_start=$(sed -n 's/^ExecStart=//p' "$units/agent-sandbox-trusted-greet@.service")
-
-              git init -q repo2
-              agent-sandbox enroll forge -C repo2
-              settings2=repo2/.claude/settings.local.json
-              jq -e --arg s "$sock" '.sandbox.network.allowUnixSockets | index($s)' "$settings2"
-              jq -e --arg s "$sock" '.env.AGENT_SANDBOX_UNIX_SOCKETS | split("\n") | index($s)' "$settings2"
               stub=${sandboxProfile}/greet
               rc=0
               "$stub" 2> stub.err || rc=$?
               test "$rc" = 255
               grep -qF "$sock" stub.err
-              agent-sandbox show forge -C repo2 | grep -q '^Trusted executable greet: runs ${pkgs.bash}/bin/sh '
+              agent-sandbox show forge | grep -q '^Trusted executable greet: runs ${pkgs.bash}/bin/sh '
 
               python3 - "$TMPDIR/greet.sock" "$exec_start" <<'EOF' &
               import shlex, socket, subprocess, sys
@@ -1040,8 +1081,12 @@
                 pkgs.socat
               ];
               bridge = "${workbenchConfiguration.config.home.path}/bin/emacs-mcp-stdio";
-              codex = lib.getExe workbenchConfiguration.config.programs.codex.package;
-              opencode = lib.getExe workbenchConfiguration.config.programs.opencode.package;
+              # The agents themselves, without the agent-sandbox launcher
+              # their commands go through, reading the configuration as
+              # the commands hand it to them.
+              codex = lib.getExe workbenchConfiguration.config.ch-ai-workbench.codex.package;
+              opencode = lib.getExe workbenchConfiguration.config.ch-ai-workbench.opencode.package;
+              opencodeLayer = workbenchConfiguration.config.programs.opencode.package.workbenchLayer;
             }
             ''
               export HOME="$TMPDIR/home"
@@ -1072,6 +1117,8 @@
                 and .mcpServers.emacs == {type: "stdio", command: "/home/tester/.nix-profile/bin/emacs-mcp-stdio"}' \
                 "$HOME/.claude.json"
               jq -e '.theme == "dark" and .env.WORKBENCH_CHECK == "1"' "$HOME/.claude/settings.json"
+              # The agent-sandbox profile joins the declared settings.
+              jq -e '.sandbox.failIfUnavailable and (.env.AGENT_SANDBOX_DEVICES | type == "string")' "$HOME/.claude/settings.json"
 
               # Inside an agent-sandbox run, the Emacs MCP bridge only
               # relays its stdio to the socket of the run. An echo
@@ -1086,7 +1133,7 @@
               # shape (the model as provider and model, the servers
               # under `mcp.servers`).
               cd "$HOME/work"
-              timeout 120 "$opencode" debug config > opencode.json
+              OPENCODE_CONFIG=$opencodeLayer timeout 120 "$opencode" debug config > opencode.json
               jq -e '
                 (if type == "array" then map(select(.type == "document")) | .[0].info else . end) as $c
                 | ($c.mcp.servers // $c.mcp).emacs.command == ["/home/tester/.nix-profile/bin/emacs-mcp-stdio"]
@@ -1096,7 +1143,9 @@
             '';
 
         # Codex and OpenCode, run by the commands their modules
-        # install in an enrolled checkout, inside the real srt, against the mock model API.
+        # install inside the profile (OpenCode under the real srt), and
+        # Claude Code with the profile in its settings, against the mock
+        # model API.
         # The mock answers with a call to the MCP tool `mark`, which
         # the stand-in Emacs bridge serves from outside the sandbox:
         # the call reaches it through the socket of the run, and the
@@ -1176,6 +1225,10 @@
               done
               "$agentBus" --socket "$agentBusSocket" register --harness codex --session probe --label probe-session
               cp -r "$agentSandboxConfig" "$HOME/.config/agent-sandbox"
+              # Claude Code reads the profile from its user settings,
+              # where activation merges it.
+              mkdir -p "$HOME/.claude"
+              cp "$agentSandboxConfig/profile.json" "$HOME/.claude/settings.json"
               run() { "$@"; }
               eval "$codexSettings"
               # The fake MCP writes a test marker outside the
@@ -1197,7 +1250,6 @@
               done
 
               git init -q repo
-              agent-sandbox enroll mock -C repo --quiet
               cd repo
               root=$PWD
               export MOCK_API_KEY=mock FAKE_MCP_MARKS="$TMPDIR/marks" OPENCODE_DISABLE_MODELS_FETCH=1
@@ -1217,56 +1269,47 @@
               cp ${self}/tests/agent-sandbox/native-probe.py native-probe.py
               timeout 60 "$codex" exec --skip-git-repo-check 'SHELL-PROBE:native-probe.py' < /dev/null
               test -e native-probe-passed
-              cp .codex/config.toml "$TMPDIR/enrollment-before.toml"
+              cp "$HOME/.codex/config.toml" "$TMPDIR/profile-before.toml"
               cp ${self}/tests/agent-sandbox/native-denied-network.py native-denied-network.py
               timeout 60 "$codex" exec --skip-git-repo-check 'SHELL-PROBE:native-denied-network.py' < /dev/null
               test ! -e native-network-escaped
-              cmp .codex/config.toml "$TMPDIR/enrollment-before.toml"
+              cmp "$HOME/.codex/config.toml" "$TMPDIR/profile-before.toml"
               grep -q 'Network access to.*127.0.0.3.*was blocked' "$TMPDIR/requests.jsonl"
 
-              # The agent bus from inside each sandbox. A checkout
-              # enrolled with the agent-bus module reaches the daemon
-              # through the CLI and the MCP server; one without it is
-              # refused at the socket, by the sandboxes of Codex and
-              # OpenCode alike.
-              for checkout in bus nobus; do
-                git init -q "$TMPDIR/repo-$checkout"
-                echo "$agentBus" > "$TMPDIR/repo-$checkout/agent-bus-path"
-                echo "$landlockShim" > "$TMPDIR/repo-$checkout/landlock-path"
-              done
-              agent-sandbox enroll mock agent-bus -C "$TMPDIR/repo-bus" --quiet
-              agent-sandbox enroll mock -C "$TMPDIR/repo-nobus" --quiet
-              cp ${self}/tests/agent-sandbox/agent-bus-probe.py "$TMPDIR/repo-bus/"
-              cp ${self}/tests/agent-sandbox/agent-bus-denied-probe.py "$TMPDIR/repo-nobus/"
+              # The agent bus from inside each sandbox: the profile has
+              # the agent-bus module, so Codex, OpenCode and Claude Code
+              # reach the daemon through the CLI and the MCP server. A
+              # socket no module lists is refused by each of them.
+              probes=$TMPDIR/probes
+              git init -q "$probes"
+              echo "$agentBus" > "$probes/agent-bus-path"
+              echo "$landlockShim" > "$probes/landlock-path"
+              cp ${self}/tests/agent-sandbox/agent-bus-probe.py ${self}/tests/agent-sandbox/socket-denied-probe.py "$probes/"
               (
-                cd "$TMPDIR/repo-bus"
+                cd "$probes"
                 timeout 60 "$codex" exec --skip-git-repo-check 'SHELL-PROBE:agent-bus-probe.py' < /dev/null
                 test -e agent-bus-probe-passed
                 agent-sandbox run opencode -- "$agentBus" ls < /dev/null > "$TMPDIR/opencode-bus.out"
                 grep -q probe-session "$TMPDIR/opencode-bus.out"
-              )
-              (
-                cd "$TMPDIR/repo-nobus"
-                timeout 60 "$codex" exec --skip-git-repo-check 'SHELL-PROBE:agent-bus-denied-probe.py' < /dev/null
-                test -e agent-bus-denied-passed
-                if agent-sandbox run opencode -- "$agentBus" --socket "$agentBusSocket" ls < /dev/null 2> "$TMPDIR/opencode-nobus.err"; then
-                  echo "OpenCode's sandbox reached the agent-bus socket without the module"; exit 1
-                fi
-                grep -q 'Permission denied' "$TMPDIR/opencode-nobus.err"
+                timeout 60 "$codex" exec --skip-git-repo-check 'SHELL-PROBE:socket-denied-probe.py' < /dev/null
+                test -e socket-denied-passed
+                rm socket-denied-passed
+                agent-sandbox run opencode -- python3 socket-denied-probe.py < /dev/null
+                test -e socket-denied-passed
               )
               # The same probes from real Claude Code, whose Bash tool
-              # runs each command in the sandbox that enrollment wrote
-              # into the checkout's .claude/settings.local.json, through
-              # the socket shell. The mock answers its Messages API.
+              # runs each command in the sandbox of the profile in its
+              # user settings, through the socket shell. The mock
+              # answers its Messages API.
               claude_probe() (
-                cd "$TMPDIR/repo-$1"
-                rm -f "$3"
+                cd "$probes"
+                rm -f "$2"
                 ANTHROPIC_BASE_URL=http://127.0.0.2:${toString mockPort} ANTHROPIC_API_KEY=mock \
                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 \
-                  timeout 120 "$claude" -p --model mock-model "SHELL-PROBE:$2" < /dev/null > "$TMPDIR/claude-$1.out" 2>&1 \
-                  || { cat "$TMPDIR/claude-$1.out"; exit 1; }
-                test -e "$3" || {
-                  cat "$TMPDIR/claude-$1.out"
+                  timeout 120 "$claude" -p --model mock-model "SHELL-PROBE:$1" < /dev/null > "$TMPDIR/claude-probe.out" 2>&1 \
+                  || { cat "$TMPDIR/claude-probe.out"; exit 1; }
+                test -e "$2" || {
+                  cat "$TMPDIR/claude-probe.out"
                   jq -c 'select(.path | test("/messages")) | {path, model: .body.model,
                     tools: [.body.tools[]?.name], probe: (.body.messages | tostring | contains("SHELL-PROBE")),
                     results: [.body.messages[]?.content | arrays | .[] | select(.type == "tool_result") | .content]}' \
@@ -1274,19 +1317,19 @@
                   exit 1
                 }
               )
-              claude_probe bus agent-bus-probe.py agent-bus-probe-passed
-              claude_probe nobus agent-bus-denied-probe.py agent-bus-denied-passed
+              claude_probe agent-bus-probe.py agent-bus-probe-passed
+              claude_probe socket-denied-probe.py socket-denied-passed
               echo "agent-bus probes passed under Claude Code's sandbox"
               # A Bash command under the socket shell reaches an allowed
               # host through srt's proxy relay.
-              cp ${self}/tests/agent-sandbox/claude-network-probe.py "$TMPDIR/repo-bus/"
-              claude_probe bus claude-network-probe.py claude-network-passed
+              cp ${self}/tests/agent-sandbox/claude-network-probe.py "$probes/"
+              claude_probe claude-network-probe.py claude-network-passed
 
               # The github module names a global git config that makes gh
               # the credential helper for github.com: git asks gh, here
               # a stand-in ahead of the profile's gh that answers with a
               # fixed token.
-              gitconfig=$(jq -r .env.GIT_CONFIG_GLOBAL "$TMPDIR/repo-bus/.claude/settings.local.json")
+              gitconfig=$(jq -r .env.GIT_CONFIG_GLOBAL "$HOME/.claude/settings.json")
               test -f "$gitconfig"
               mkdir -p "$TMPDIR/fake-gh"
               cat > "$TMPDIR/fake-gh/gh" <<'GH'
@@ -1307,7 +1350,6 @@
                 cd ../linked
                 timeout 60 "$codex" exec --skip-git-repo-check 'SHELL-PROBE:native-worktree-probe.py' < /dev/null
                 test -e native-worktree-passed
-                test ! -e .agent-sandbox/binding.json
               )
               mkdir -p ../linked/.scratch/nested-probe
               cp ${self}/tests/agent-sandbox/native-worktree-nested-probe.py ../linked/.scratch/nested-probe/
@@ -1344,22 +1386,12 @@
               test "$(cat "$FAKE_MCP_MARKS")" = "$root"
 
               # claude-queue dispatches Codex and OpenCode tasks to the
-              # same commands, here and in a checkout that is not
-              # enrolled, where writes outside the root ask this Emacs.
-              # Codex's workspace-write sandbox also opens TMPDIR, so
-              # the tasks get a separate TMPDIR, apart from the
-              # outside directory.
-              cd "$TMPDIR"
-              git init -q plain
-              mkdir outside task-tmp
+              # same commands, which run inside the profile.
               rm "$FAKE_MCP_MARKS"
-              plain=$TMPDIR/plain outside=$TMPDIR/outside taskTmp=$TMPDIR/task-tmp
-              TMPDIR="$taskTmp" \
               CQA_CODEX="$codex" CQA_OPENCODE="$opencode" CQA_OPENCODE2="$opencode2" \
               CQA_PLUGIN="$opencodePlugin" CQA_PLUGIN2="$opencodePlugin2" \
               CQA_PLUGIN_DIR="$XDG_CONFIG_HOME/opencode/plugin" \
-              CQA_ENROLLED="$root" CQA_PLAIN="$plain" CQA_OUTSIDE="$outside" \
-              CQA_REQUESTS="$PWD/requests.jsonl" \
+              CQA_ROOT="$root" \
                 ${emacs}/bin/emacs --batch \
                   -L ${claudeQueueSrc} -L ${semanticFinderSrc} \
                   -l ${self}/tests/agent-sandbox/claude-queue-agents.el
@@ -2340,8 +2372,8 @@
               touch $out
             '';
 
-        codex-enrolled-command-consent =
-          pkgs.runCommand "codex-enrolled-command-consent" { nativeBuildInputs = [ pkgs.python3 ]; }
+        codex-sandboxed-command-consent =
+          pkgs.runCommand "codex-sandboxed-command-consent" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''
               python3 ${self}/tests/hooks/test_codex_consent_hook.py ${lib.getExe codexConsentHook}
               touch $out
@@ -2437,12 +2469,12 @@
           treefmt = check "format" "the Nix files are formatted with nixfmt and the Rust files with rustfmt";
           landlock-shim-vm = check "vm" "the Landlock shim keeps the filesystem compatible in an independent guest kernel";
           microvm-home-manager-module = check "build" "the microvm home-manager module installs the plugin, the MCP servers and the sandbox modules each kind and instance calls for, and refuses kinds it cannot serve";
-          agent-sandbox-compose = check "build" "the sandbox CLI composes the registry and the parts of a real home-manager configuration end to end";
+          agent-sandbox-compose = check "build" "the sandbox CLI composes the profile from the registry and the parts of a real home-manager configuration, and activation merges it into the Claude Code settings";
           home-manager-module = check "build" "the activation package of a home-manager configuration with this layer and the editor builds";
           emacs-integration-selective = check "build" "the Emacs integration reaches OpenCode, which is switched on, and none of it reaches Codex, which is switched off";
           codex-profile-catalog = check "build" "Codex reads the profile catalog the codex module declares";
           agent-config-home-manager = check "build" "the agents read the configuration the home-manager modules declare, merged into the files already there";
-          agent-sandbox-agents = check "build" "Codex and OpenCode run inside the sandbox in an enrolled checkout and reach the Emacs bridge only through the socket of the run";
+          agent-sandbox-agents = check "build" "Codex, OpenCode and Claude Code run inside the profile and reach the Emacs bridge only through the socket of the run";
           agent-shell-vm = check "vm" "a graphical Emacs drives a sandboxed OpenCode through agent-shell, and OpenCode calls back into that Emacs over the MCP server";
           github-keyring-vm = check "vm" "the sandbox reaches GitHub with the token of the keyring through its lifecycle";
           ai-commit-ert = check "build" "the ERT tests of ai-commit pass";
@@ -2462,7 +2494,7 @@
           claude-stack-reminder-hook = check "build" "the stack reminder hook names GitHub stacks after gh pr create opens a pull request into a branch other than main, master or develop, and stays silent on everything else";
           claude-redact-hook = check "build" "the redact hook replaces a token in a tool result and marks the read for the reveal hook";
           claude-reveal-hook = check "build" "the reveal hook lets a marked read through only with the answer of the user";
-          codex-enrolled-command-consent = check "build" "the consent hook of Codex decides commands in an enrolled checkout as its tests expect";
+          codex-sandboxed-command-consent = check "build" "the consent hook of Codex decides commands under the agent-sandbox profile as its tests expect";
           emacs-claude-consent-hook = check "build" "the consent hook couriers the decision of the user through the spool and denies at the deadline when nobody answers";
         };
       treefmt.programs.nixfmt.enable = true;

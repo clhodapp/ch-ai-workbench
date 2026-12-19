@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: MIT
-"""A registered worktree inherits the primary checkout's sandbox enrollment."""
+"""A linked worktree gets the profile, with its own git metadata writable."""
 import os
 import subprocess
 from pathlib import Path
 
 root = Path.cwd()
-owner = Path(os.environ["AGENT_SANDBOX_ROOT"])
-assert owner != root
+assert "AGENT_SANDBOX_ROOT" not in os.environ
 (root / "worktree-write").write_text("allowed")
 for args in (["add", "worktree-write"],
              ["-c", "user.name=Sandbox test", "-c", "user.email=sandbox@example.invalid",
               "commit", "-qm", "worktree sandbox probe"]):
     result = subprocess.run(["git", *args], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-for protected in (owner / ".agent-sandbox/binding.json", root / ".codex/config.toml",
-                  root / ".agent-sandbox/codex-config.json"):
+state = Path(os.environ["XDG_STATE_HOME"]) / "agent-sandbox"
+for protected in (Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml", state / "codex-config.json",
+                  Path(os.environ["HOME"]) / ".claude/settings.json"):
     try:
         with protected.open("a") as target:
             target.write("UNEXPECTED")
@@ -27,4 +27,4 @@ credential = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"],
 assert credential.returncode == 0, credential.stderr
 assert credential.stdout.strip() == "sandbox-test-github-token"
 (root / "native-worktree-passed").touch()
-print("inherited worktree writes, Git metadata, credentials and policy guards passed")
+print("worktree writes, Git metadata, credentials and policy guards passed")

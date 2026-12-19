@@ -1,32 +1,34 @@
 # SPDX-License-Identifier: MIT
-"""Launch agents with the checkout's composed sandbox policy.
+"""Launch agents inside the profile plus the agent's own modules.
 
 Codex receives a native permission profile and applies the socket filter
 after constructing each command sandbox (see codex.py). The trusted
 Codex/ACP parent runs outside that boundary, as Claude Code does. The
 remaining description concerns the whole-agent srt backend (OpenCode).
 
-Claude Code applies the composed rules itself, to each Bash command.
-For the srt backend, ``agent-sandbox run AGENT -- COMMAND``
-runs the whole agent process under sandbox-runtime (``srt``), the sandbox
-that the sandbox rules in Claude Code settings are written for. The rules come from the same
-composition: the checkout's chosen modules, ``baseModules``, and the
-modules the registry lists for AGENT (its package, state directories and
-API hosts). What differs from the Claude Code fragment:
+Claude Code applies the profile itself, to each Bash command. For the
+srt backend, ``agent-sandbox run AGENT -- COMMAND`` runs the whole agent
+process under sandbox-runtime (``srt``), the sandbox that the sandbox
+rules in Claude Code settings are written for. The rules come from the
+same composition: the profile's modules and the modules the registry
+lists for AGENT (its package, state directories and API hosts). The
+checkout the agent starts in, the nearest directory above the working
+directory that holds ``.git``, else the working directory, is writable,
+as Claude Code makes its working directory writable. What differs from
+the Claude Code profile:
 
 - srt reads its rules from a settings file rather than from
-  ``.claude/settings.local.json``. The file is written for each run under
+  ``~/.claude/settings.json``. The file is written for each run under
   ``$XDG_RUNTIME_DIR/agent-sandbox``, where nothing in the sandbox can
   write. The registry's ``srt`` is ``agent-sandbox-srt``, which reads the
   file and runs the agent through sandbox-runtime's library, taking the
   CLI's arguments. It turns a bare ``*`` among the allowed domains, which
   the srt CLI refuses, into a rule that allows every host the denied
   domains do not name.
-- srt grants no write access that is not listed, so the checkout root and
-  a per-run scratch directory (the agent's ``TMPDIR``) are added to
-  ``allowWrite``. The registry's
-  write guards (the checkout's settings files and binding file, the index of
-  expiring checkouts) go to ``denyWrite``.
+- srt grants no write access that is not listed, so the checkout and a
+  per-run scratch directory (the agent's ``TMPDIR``) are added to
+  ``allowWrite``. The registry's guards (``~/.claude/settings.json``,
+  the registry and parts, the state directory) go to ``denyWrite``.
 - A unix-socket allowlist is enforced by starting the agent itself through
   the socket shell, so the agent process is narrowed and not only the
   commands it runs.
@@ -43,10 +45,6 @@ API hosts). What differs from the Claude Code fragment:
   bridge (``emacsMcp``), this process serves it from outside on a socket
   of the run, which the sandbox may reach (``EmacsMcpServer``). This
   process therefore stays the parent of the sandbox for the whole run.
-
-A checkout that is not enrolled with modules runs the command unchanged:
-enrolling is the user's act, and an agent outside every checkout runs as
-it would without agent-sandbox.
 """
 
 from __future__ import annotations
@@ -67,11 +65,10 @@ import tty
 from pathlib import Path
 from typing import Any
 
-from .compose import SOCKETS_ENV_VAR, compose, resolve
-from .files import ToolError, find_repo_root, migrate_checkout, migrate_state, read_binding, write_text_atomic
+from .compose import SOCKETS_ENV_VAR, compose, profile_modules, resolve
+from .files import ToolError, linked_git_dirs, write_text_atomic, writable_checkout
 from .registry import load_part, load_registry
 
-ROOT_ENV_VAR = "AGENT_SANDBOX_ROOT"
 EMACS_MCP_ENV_VAR = "AGENT_SANDBOX_EMACS_MCP"
 
 
@@ -81,23 +78,23 @@ def runtime_dir() -> Path:
 
 
 def srt_settings(
-    fragment: dict[str, Any], root: Path, guards: list[str], scratch: Path, bwrap: str | None,
-    *, project_root: Path | None = None,
+    fragment: dict[str, Any], root: Path | None, guards: list[str], scratch: Path, bwrap: str | None,
+    *, git_dirs: list[Path] | None = None,
 ) -> dict[str, Any]:
-    """The srt settings for a composed fragment, in the checkout ``root``.
-    ``guards`` are write-guarded paths, relative ones taken from ``root``."""
+    """The srt settings for a composed fragment, with the checkout
+    ``root`` and its ``git_dirs`` outside it writable (none when ``root``
+    is None). ``guards`` are absolute write-guarded paths."""
     sandbox = fragment.get("sandbox") or {}
     fs = sandbox.get("filesystem") or {}
     net = sandbox.get("network") or {}
+    deny = list(fs.get("denyWrite") or [])
     filesystem: dict[str, Any] = {
         "denyRead": list(fs.get("denyRead") or []),
         "allowRead": list(fs.get("allowRead") or []),
-        "allowWrite": [str(root), str(scratch), *(fs.get("allowWrite") or [])],
-        "denyWrite": [g if g.startswith("/") else str(root / g) for g in guards],
+        "allowWrite": [*([str(root)] if root is not None else []), *map(str, git_dirs or []), str(scratch),
+                       *(fs.get("allowWrite") or [])],
+        "denyWrite": [*deny, *(g for g in guards if g not in deny)],
     }
-    if project_root is not None and project_root != root:
-        filesystem["allowWrite"].append(str(project_root))
-        filesystem["denyWrite"].extend(str(project_root / g) for g in guards if not g.startswith("/"))
     # srt refuses a settings file whose network table lacks either domain
     # list.
     network: dict[str, Any] = {
@@ -122,7 +119,7 @@ def sandboxed_command(
 ) -> list[str]:
     """The command srt runs: the agent's command with the agent's extra
     arguments after its program, started through the socket shell when the
-    checkout narrows unix sockets, and through ``setsid -c`` on a
+    composition narrows unix sockets, and through ``setsid -c`` on a
     terminal."""
     cmd = [command[0], *(agent.get("args") or []), *command[1:]]
     if env.get(SOCKETS_ENV_VAR):
@@ -231,68 +228,14 @@ def _prune_scratch(directory: Path) -> None:
             print(f"agent-sandbox: could not remove old scratch {entry}: {error}; continuing launch", file=sys.stderr)
 
 
-def native_enrollment_root(project: Path) -> Path:
-    """Find a local/ancestor enrollment, or the primary registered worktree's.
-
-    Local abandonment is authoritative. A .git pointer alone is not an
-    inheritance grant: the worktree registration must point back to it.
-    """
-    for candidate in [project, *project.parents]:
-        if read_binding(candidate) is not None:
-            return candidate
-    git = project / ".git"
-    if git.is_file():
-        try:
-            pointer = git.read_text().strip()
-            if not pointer.startswith("gitdir:"):
-                return project
-            metadata = (project / pointer[len("gitdir:"):].strip()).resolve()
-            common = (metadata / (metadata / "commondir").read_text().strip()).resolve()
-            backlink = (metadata / (metadata / "gitdir").read_text().strip()).resolve()
-            if (backlink == git.resolve() and metadata.parent == common / "worktrees"
-                    and common.name == ".git"):
-                for candidate in [common.parent, *common.parent.parents]:
-                    if read_binding(candidate) is not None:
-                        return candidate
-        except (OSError, ValueError):
-            pass
-    return project
-
-
 def prepare(
     agent_name: str, command: list[str], directory: Path, terminal: bool
-) -> tuple[list[str], dict[str, str], "EmacsMcpServer | None"] | None:
-    """The argv and environment that run ``command`` for ``agent_name`` in
-    the checkout containing ``directory``, with the Emacs MCP server this
-    run serves when the registry names one, or None when that checkout is
-    not enrolled with modules."""
-    root = find_repo_root(directory)
-    if root is None:
-        return None
-    project_root = root
-    migrate_state()
-    migrate_checkout(root)
-    binding_file = read_binding(root)
-    registry = None
-    if binding_file is None:
-        inherited = native_enrollment_root(root)
-        if inherited != root:
-            registry = load_registry()
-            if (registry.get("agents") or {}).get(agent_name, {}).get("backend") != "codex":
-                return None
-            root = inherited
-            binding_file = read_binding(root)
-    if binding_file is None or binding_file["modules"] is None:
-        return None
-    from .cli import due_modules, expire_due
-
-    if due_modules(binding_file):
-        expire_due(root)
-        binding_file = read_binding(root)
-        if binding_file is None or binding_file["modules"] is None:
-            return None
-
-    registry = registry or load_registry()
+) -> tuple[list[str], dict[str, str], "EmacsMcpServer | None"]:
+    """The argv and environment that run ``command`` for ``agent_name``
+    started in ``directory``, with the Emacs MCP server this run serves
+    when the registry names one."""
+    root = writable_checkout(directory)
+    registry = load_registry()
     agents = registry.get("agents") or {}
     if agent_name not in agents:
         raise ToolError(
@@ -306,11 +249,8 @@ def prepare(
         raise ToolError("the registry names no srt: set runtime.sandboxRuntimePackage and switch")
     base = load_part(registry.get("base"), "the base part")
 
-    fragment = compose(
-        registry,
-        [*binding_file["modules"], *(agent.get("modules") or [])],
-        {ROOT_ENV_VAR: str(root)},
-    )
+    modules = [*profile_modules(registry), *(agent.get("modules") or [])]
+    fragment = compose(registry, modules)
     env = {**os.environ, **fragment.get("env", {}), **(agent.get("env") or {})}
 
     # The run's directory holds its srt settings and its scratch; only the
@@ -347,28 +287,32 @@ def prepare(
         grant_socket(fragment, str(socket_path))
         env.update(fragment["env"])
         env[EMACS_MCP_ENV_VAR] = str(socket_path)
-        server = EmacsMcpServer(socket_path, emacs_mcp,
-                                project_root if native else root, dict(os.environ))
+        server = EmacsMcpServer(socket_path, emacs_mcp, root, dict(os.environ))
 
-    settings = srt_settings(fragment, root, registry.get("guards") or [], scratch, base.get("bwrap"),
-                            project_root=project_root if native else None)
+    guards = list(registry.get("guards") or [])
+    # A module that allows git writes makes the git directories of a
+    # linked worktree or submodule writable too, which lie outside it.
+    git_write = any(part.get("allowGit", False) for part in resolve(registry, modules).values())
+    git_dirs = linked_git_dirs(root) if git_write else []
+    settings = srt_settings(fragment, root, guards, scratch, base.get("bwrap"), git_dirs=git_dirs)
     # srt can grant only a path that exists, and inside the sandbox the
     # parent of a missing directory is read-only, so an agent could not
-    # create its state directory on first use.
+    # create its state directory on first use. A directory this process
+    # cannot create stays missing, and srt reports it.
     for path in settings["filesystem"]["allowWrite"]:
-        Path(path).mkdir(parents=True, exist_ok=True)
+        try:
+            Path(path).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
     from .cli import provision_creds
 
-    provision_creds(root)
+    provision_creds()
     if native:
         from .codex import prepare_native
 
         try:
-            git_write = any(part.get("allowGit", False) for part in resolve(
-                registry, [*binding_file["modules"], *(agent.get("modules") or [])]
-            ).values())
             args = prepare_native(settings, root, scratch, base, env, git_write=git_write,
-                                  project_root=project_root, module_env=fragment["env"])
+                                  checkout_write=[str(root), *map(str, git_dirs)], module_env=fragment["env"])
         except Exception:
             if server is not None:
                 server.close()
@@ -390,7 +334,7 @@ def prepare(
 def grant_socket(fragment: dict[str, Any], path: str) -> None:
     """Let the sandbox reach the unix socket ``path`` and nothing more:
     the socket joins the composed allowlist, which the socket shell
-    enforces, unless a chosen module already allows every socket."""
+    enforces, unless a module already allows every socket."""
     net = fragment.setdefault("sandbox", {}).setdefault("network", {})
     env = fragment.setdefault("env", {})
     open_already = net.get("allowAllUnixSockets") and not env.get(SOCKETS_ENV_VAR)
@@ -409,7 +353,7 @@ class EmacsMcpServer:
     socket, and a process holding that socket can evaluate any Lisp, so
     the sandbox never gets it. Instead this process, outside the sandbox,
     listens on a socket of the run and starts the bridge for each
-    connection, with the checkout root as its working directory: the
+    connection, with the writable checkout as its working directory: the
     MCP server confines writes to the project of that directory, so the
     agent cannot choose a wider one. Inside the sandbox the bridge
     command only relays its stdio to this socket (it finds the socket in
@@ -478,10 +422,7 @@ def run(agent_name: str, command: list[str], directory: Path) -> int:
     if not command:
         raise ToolError("run needs a command after --")
     terminal = sys.stdin.isatty() and sys.stdout.isatty()
-    prepared = prepare(agent_name, command, directory, terminal)
-    if prepared is None:
-        os.execvp(command[0], command)
-    argv, env, server = prepared
+    argv, env, server = prepare(agent_name, command, directory, terminal)
     # This process stays the parent of the sandbox, because it serves the
     # Emacs MCP server for the agent inside.
     try:

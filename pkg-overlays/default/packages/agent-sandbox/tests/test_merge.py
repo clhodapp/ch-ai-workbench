@@ -4,7 +4,7 @@
 import unittest
 from typing import Any
 
-from agent_sandbox.merge import adhoc_additions, merge
+from agent_sandbox.merge import merge
 
 FRAG_A: dict[str, Any] = {
     "sandbox": {
@@ -129,25 +129,6 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(current, snapshot)
 
 
-class AdhocTest(unittest.TestCase):
-    def test_reports_extras_within_domain_only(self):
-        current = dict(FRAG_A)
-        current["sandbox"] = {
-            **FRAG_A["sandbox"],
-            "filesystem": {
-                "denyRead": ["/nix/store"],
-                "allowRead": FRAG_A["sandbox"]["filesystem"]["allowRead"]
-                + ["/extra"],
-            },
-        }
-        current["permissions"] = {"allow": ["y"]}
-        findings = adhoc_additions(current, FRAG_A)
-        self.assertEqual(len(findings), 1)
-        path, extras = findings[0]
-        self.assertIn("allowRead", path)
-        self.assertEqual(extras, ["/extra"])
-
-
 class NullSafetyTest(unittest.TestCase):
     def test_null_scalar_in_current_within_domain(self):
         current = dict(FRAG_A)
@@ -193,9 +174,6 @@ class NullSafetyTest(unittest.TestCase):
         merged, _ = merge({}, {}, {"sandbox": {"weird": None}})
         self.assertIsNone(merged["sandbox"]["weird"])
 
-    def test_adhoc_walk_tolerates_nulls(self):
-        current = {"sandbox": None, "env": {"PATH": None}}
-        self.assertEqual(adhoc_additions(current, FRAG_A), [])
 
 
 if __name__ == "__main__":

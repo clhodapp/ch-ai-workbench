@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """A registry on disk, in the shape the home-manager module emits: a base
-part, one part per sandbox module, and the always-on module names."""
+part, one part per sandbox module, and the modules of the profile."""
 
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ WORK = {
     "extraAllowRead": ["/etc/work"],
 }
 
-# What composing just WORK yields, before the CLI adds the checkout root.
+# What composing just WORK yields.
 WORK_FRAGMENT = {
     "sandbox": {
         "enabled": True,
@@ -31,11 +31,13 @@ WORK_FRAGMENT = {
 
 
 def write_registry(
-    config: Path, modules: dict, base_modules=(), base=BASE, credentials=None, extra=None
+    config: Path, modules: dict, profile=None, base=BASE, credentials=None, extra=None
 ):
     """Write each part and the registry under ``config``; returns the
     part paths by module name, for tests that change a part later.
-    ``extra`` adds top-level registry keys (agents, srt, guards)."""
+    ``profile`` names the modules of the profile, by default every
+    module that no agent of ``extra`` adds. ``extra`` adds top-level
+    registry keys (agents, srt, guards)."""
     parts = config / "parts"
     parts.mkdir(parents=True, exist_ok=True)
     base_path = parts / "base.json"
@@ -47,8 +49,11 @@ def write_registry(
     registry = {
         "base": str(base_path),
         "modules": {name: str(path) for name, path in paths.items()},
-        "baseModules": list(base_modules),
     }
+    if profile is None:
+        agent_modules = {m for agent in ((extra or {}).get("agents") or {}).values() for m in agent.get("modules") or []}
+        profile = [name for name in modules if name not in agent_modules]
+    registry["profile"] = sorted(profile)
     if credentials is not None:
         registry["credentials"] = credentials
     registry.update(extra or {})

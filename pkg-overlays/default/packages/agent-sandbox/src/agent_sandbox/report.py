@@ -1,75 +1,23 @@
 # SPDX-License-Identifier: MIT
-"""What a checkout has enabled, and what a module would allow.
+"""What the profile allows, module by module, and the state of the
+services every sandbox shares.
 
 The CLI's ``show`` and the agent tools (mcp.py) both describe sandbox
 modules from here, so a person reading the terminal and an agent reading
 a tool result see the same account of each grant.
 
-A module is *enabled* in a checkout when the checkout chose it, when it
-is one of the registry's ``baseModules``, or when an enabled module
-requires it. A module is *declined* when the user answered a request for
-it with a refusal; the binding file keeps that answer until the user enables
-the module or withdraws the refusal with ``undecline``.
+A module is in the *profile* when the registry lists it there: every
+declared module except those only agents add. An agent's modules join the
+profile for the runs of that agent (``agent-sandbox run``).
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+import subprocess
 from typing import Any
 
-from .compose import check_known, module_names
-from .files import ToolError, read_binding
+from .compose import check_known, module_names, profile_modules
 from .registry import load_part
-
-
-def enabled_by(registry: dict[str, Any], chosen: list[str]) -> dict[str, str]:
-    """Every enabled module, with the reason it is enabled: ``chosen``,
-    ``base``, or ``required by NAME``. A module enabled for several
-    reasons reports the first in that order."""
-    reasons: dict[str, str] = {}
-    pending: list[tuple[str, str]] = [(name, "chosen") for name in chosen]
-    pending += [(name, "base") for name in registry.get("baseModules") or []]
-    check_known(registry, [name for name, _ in pending])
-    while pending:
-        name, why = pending.pop(0)
-        if name in reasons:
-            continue
-        reasons[name] = why
-        part = load_part(registry["modules"][name], f"module '{name}'")
-        requires = part.get("requires") or []
-        check_known(registry, requires)
-        pending += [(req, f"required by {name}") for req in requires]
-    return reasons
-
-
-def checkout_state(root: Path, registry: dict[str, Any] | None) -> dict[str, Any]:
-    """The checkout's binding: ``enrollment`` is one of ``not enrolled``,
-    ``abandoned``, ``legacy profile`` or ``enrolled``. An enrolled
-    checkout also reports ``chosen``, ``expires`` (each module chosen for
-    a limited time, to its deadline) and, given the registry,
-    ``enabled`` (name to reason)."""
-    binding_file = read_binding(root)
-    state: dict[str, Any] = {"checkout": str(root)}
-    if binding_file is None:
-        state["enrollment"] = "not enrolled"
-        state["declined"] = {}
-        return state
-    state["declined"] = binding_file["declined"]
-    if binding_file["legacy_profile"] is not None:
-        state["enrollment"] = "legacy profile"
-        state["profile"] = binding_file["legacy_profile"]
-        return state
-    if binding_file["modules"] is None:
-        state["enrollment"] = "abandoned"
-        return state
-    state["enrollment"] = "enrolled"
-    state["chosen"] = binding_file["modules"]
-    state["expires"] = {
-        name: at.astimezone().isoformat(timespec="minutes") for name, at in sorted(binding_file["expires"].items())
-    }
-    if registry is not None:
-        state["enabled"] = enabled_by(registry, binding_file["modules"])
-    return state
 
 
 _GRANTS = (
@@ -87,47 +35,35 @@ _GRANTS = (
 )
 
 
-def describe(registry: dict[str, Any], name: str, state: dict[str, Any] | None = None) -> dict[str, Any]:
-    """What module ``name`` puts into a checkout's sandbox. Given the
-    checkout's state, also its status there and the modules its
-    ``requires`` would enable along with it."""
+def agents_adding(registry: dict[str, Any], name: str) -> list[str]:
+    """The agents whose runs add module ``name`` to the profile."""
+    return sorted(
+        agent for agent, spec in (registry.get("agents") or {}).items() if name in (spec.get("modules") or [])
+    )
+
+
+def describe(registry: dict[str, Any], name: str) -> dict[str, Any]:
+    """What module ``name`` puts into the sandbox, and where it applies:
+    ``profile`` (every session) and ``agents`` (the agents whose runs add
+    it)."""
     check_known(registry, [name])
     part = load_part(registry["modules"][name], f"module '{name}'")
     out: dict[str, Any] = {
         "name": name,
         "description": part.get("description") or "",
         "requires": part.get("requires") or [],
-        "base": name in (registry.get("baseModules") or []),
+        "profile": name in profile_modules(registry),
+        "agents": agents_adding(registry, name),
     }
     for key in _GRANTS:
         if part.get(key) is not None:
             out[key] = part[key]
-    if state is not None:
-        out["status"] = module_status(name, state)
-        enabled = state.get("enabled") or {}
-        if name not in enabled:
-            out["alsoEnables"] = sorted(
-                other for other in enabled_by(registry, [name]) if other != name and other not in enabled
-            )
     return out
 
 
-def module_status(name: str, state: dict[str, Any]) -> str:
-    enabled = state.get("enabled") or {}
-    if name in enabled:
-        why = enabled[name]
-        if why != "chosen":
-            return f"enabled ({why})"
-        until = state.get("expires", {}).get(name)
-        return f"enabled until {until}" if until else "enabled"
-    if name in state.get("declined", {}):
-        return "declined"
-    return "available"
-
-
-def overview(registry: dict[str, Any], state: dict[str, Any] | None) -> list[dict[str, Any]]:
+def overview(registry: dict[str, Any]) -> list[dict[str, Any]]:
     """One entry per declared module: name, description, requires, and
-    with a checkout state, its status there."""
+    where it applies."""
     rows = []
     for name in module_names(registry):
         part = load_part(registry["modules"][name], f"module '{name}'")
@@ -135,18 +71,16 @@ def overview(registry: dict[str, Any], state: dict[str, Any] | None) -> list[dic
             "name": name,
             "description": part.get("description") or "",
             "requires": part.get("requires") or [],
+            "profile": name in profile_modules(registry),
+            "agents": agents_adding(registry, name),
         }
-        if state is not None:
-            row["status"] = module_status(name, state)
         rows.append(row)
     return rows
 
 
 def describe_text(info: dict[str, Any]) -> str:
-    """``describe`` as lines a person reads before deciding."""
+    """``describe`` as lines a person reads."""
     lines = [f"{info['name']}: {info['description']}" if info["description"] else info["name"]]
-    if info.get("status"):
-        lines.append(f"Status in this checkout: {info['status']}")
     if info.get("allowedDomains"):
         lines.append("Network domains reachable: " + ", ".join(info["allowedDomains"]))
     if info.get("deniedDomains"):
@@ -158,7 +92,7 @@ def describe_text(info: dict[str, Any]) -> str:
     if info.get("devices"):
         lines.append("Device nodes openable: " + ", ".join(info["devices"]))
     if info.get("allowWrite"):
-        lines.append("Writable beyond the checkout: " + ", ".join(info["allowWrite"]))
+        lines.append("Writable beyond the working directory: " + ", ".join(info["allowWrite"]))
     if info.get("extraAllowRead"):
         lines.append("Readable in addition: " + ", ".join(info["extraAllowRead"]))
     if info.get("excludedCommands"):
@@ -183,28 +117,48 @@ def describe_text(info: dict[str, Any]) -> str:
         lines.append("Extra Claude Code settings: " + ", ".join(sorted(info["settings"])))
     if info["requires"]:
         lines.append("Requires: " + ", ".join(info["requires"]))
-    if info.get("alsoEnables"):
-        lines.append("Enabling it also enables: " + ", ".join(info["alsoEnables"]))
-    if info["base"]:
-        lines.append("It is in every enrollment (baseModules).")
+    if info.get("profile"):
+        lines.append("In the profile of every sandboxed session.")
+    if info.get("agents"):
+        lines.append("Added for the runs of: " + ", ".join(info["agents"]))
     return "\n".join(lines)
 
 
-def require_enrolled(state: dict[str, Any]) -> list[str]:
-    """The chosen modules of a checkout enrolled with modules; otherwise
-    an error naming what the user would have to do first."""
-    enrollment = state["enrollment"]
-    root = state["checkout"]
-    if enrollment == "not enrolled":
-        raise ToolError(
-            f"{root} is not enrolled in the sandbox; enrolling is the user's act "
-            "(agent-sandbox enroll MODULE...)"
-        )
-    if enrollment == "abandoned":
-        raise ToolError(f"{root} is abandoned; the user re-enrolls it with agent-sandbox enroll")
-    if enrollment == "legacy profile":
-        raise ToolError(
-            f"{root} is bound to the retired profile '{state['profile']}'; the user "
-            "re-enrolls it with sandbox modules first"
-        )
-    return state["chosen"]
+def services(registry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The services every sandbox shares, as the registry declares them
+    (``services``: name to ``description``, ``unit`` and ``socket``),
+    each with the state of its systemd user unit: ``active``,
+    ``inactive``, ``failed``, or ``unknown`` when systemd cannot tell."""
+    out = []
+    for name, spec in sorted((registry.get("services") or {}).items()):
+        row = {"name": name, **spec, "state": "unknown"}
+        if spec.get("unit"):
+            try:
+                result = subprocess.run(
+                    ["systemctl", "--user", "is-active", spec["unit"]],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                row["state"] = result.stdout.strip() or "unknown"
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        out.append(row)
+    return out
+
+
+def services_text(rows: list[dict[str, Any]]) -> str:
+    """``services`` as lines a person reads."""
+    if not rows:
+        return "Shared services: none"
+    lines = ["Shared services:"]
+    for row in rows:
+        line = f"  {row['name']}: {row['state']}"
+        if row.get("unit"):
+            line += f" ({row['unit']})"
+        if row.get("description"):
+            line += f", {row['description']}"
+        if row.get("socket"):
+            line += f"; socket {row['socket']}"
+        lines.append(line)
+    return "\n".join(lines)

@@ -170,22 +170,25 @@ bare-root guard stays out of the floor."
        (dolist (tool (split-string allowed ","))
          (should-not (member tool denied)))))))
 
-;;; Sandbox-enrolled and bare roots
+;;; Sandboxed and bare roots
 
-(defun claude-queue-ert--with-checkout (binding-json fn &optional bare)
-  "Call FN with a fresh root holding BINDING-JSON (nil = none).
+(defconst claude-queue-ert--profile
+  "{\"sandbox\": {\"enabled\": true, \"failIfUnavailable\": true, \"allowUnsandboxedCommands\": false}}"
+  "User settings holding the agent-sandbox profile's posture.")
+
+(defun claude-queue-ert--with-checkout (settings-json fn &optional bare)
+  "Call FN with a fresh root, the user's Claude Code settings holding
+SETTINGS-JSON (nil = no settings file).
 The root is a git checkout (an empty .git directory, enough for
 project.el) unless BARE, which leaves it a plain directory."
-  (let ((root (make-temp-file "claude-queue-ert-" t)))
+  (let* ((root (make-temp-file "claude-queue-ert-" t))
+         (claude-queue-claude-settings-file (expand-file-name "settings.json" root)))
     (unwind-protect
         (progn
           (unless bare
             (make-directory (expand-file-name ".git" root)))
-          (when binding-json
-            (let ((binding-file (expand-file-name claude-queue--sandbox-binding
-                                             root)))
-              (make-directory (file-name-directory binding-file) t)
-              (with-temp-file binding-file (insert binding-json))))
+          (when settings-json
+            (with-temp-file claude-queue-claude-settings-file (insert settings-json)))
           (funcall fn (file-name-as-directory root)))
       (delete-directory root t))))
 
@@ -230,64 +233,49 @@ territory).  Rooted in a project they stay allowed."
      (should (equal claude-queue-denied-tools
                     (claude-queue-ert--denied root))))))
 
-(ert-deftest claude-queue-command-bare-root-ignores-binding-file ()
-  "A binding file under a bare directory is not an enrollment (the sandbox
-tool only enrolls git roots): shell and network stay floored, and
-the bare-root guard applies in full."
+(ert-deftest claude-queue-command-bare-root-ignores-the-profile ()
+  "Under the sandbox profile, a bare root still floors shell and
+network, and the bare-root guard applies in full."
   (claude-queue-ert--with-checkout
-   "{\"profile\": \"default\", \"applied\": {}}"
+   claude-queue-ert--profile
    (lambda (root)
      (should (equal (append claude-queue-denied-tools
                             claude-queue-bare-root-denied-tools)
                     (claude-queue-ert--denied root))))
    t))
 
-(ert-deftest claude-queue-sandbox-reads-modules ()
-  "A binding file that lists modules is an enrollment, an empty list (the
-base modules alone) included."
+(ert-deftest claude-queue-sandbox-reads-the-user-settings ()
+  "The profile's fail-closed posture in the user's settings is the sandbox."
   (claude-queue-ert--with-checkout
-   "{\"modules\": [\"git\", \"nix\"], \"applied\": {}}"
-   (lambda (root) (should (claude-queue--sandboxed-p root))))
-  (claude-queue-ert--with-checkout
-   "{\"modules\": [], \"applied\": {}}"
+   claude-queue-ert--profile
    (lambda (root) (should (claude-queue--sandboxed-p root)))))
 
-(ert-deftest claude-queue-sandbox-reads-legacy-profile ()
-  "A binding file from before sandbox modules names a profile."
-  (claude-queue-ert--with-checkout
-   "{\"profile\": \"nix\", \"applied\": {}}"
-   (lambda (root) (should (claude-queue--sandboxed-p root)))))
-
-(ert-deftest claude-queue-sandbox-unenrolled-shapes ()
-  "No root, no binding file, an abandoned checkout in either format, and a
-malformed binding file all read as unenrolled."
+(ert-deftest claude-queue-sandbox-absent-shapes ()
+  "No root, no settings file, a sandbox that is off, one that may fall
+back to running unsandboxed, one that may fail open, and malformed
+settings all read as no sandbox."
   (should-not (claude-queue--sandboxed-p nil))
   (claude-queue-ert--with-checkout
    nil (lambda (root) (should-not (claude-queue--sandboxed-p root))))
-  (claude-queue-ert--with-checkout
-   "{\"modules\": null, \"applied\": {}}"
-   (lambda (root) (should-not (claude-queue--sandboxed-p root))))
-  (claude-queue-ert--with-checkout
-   "{\"profile\": \"none\", \"applied\": {}}"
-   (lambda (root) (should-not (claude-queue--sandboxed-p root))))
-  (claude-queue-ert--with-checkout
-   "{\"profile\": 3}"
-   (lambda (root) (should-not (claude-queue--sandboxed-p root))))
-  (claude-queue-ert--with-checkout
-   "not json"
-   (lambda (root) (should-not (claude-queue--sandboxed-p root)))))
+  (dolist (settings '("{\"sandbox\": {\"enabled\": false, \"failIfUnavailable\": true, \"allowUnsandboxedCommands\": false}}"
+                      "{\"sandbox\": {\"enabled\": true, \"failIfUnavailable\": true}}"
+                      "{\"sandbox\": {\"enabled\": true, \"allowUnsandboxedCommands\": false}}"
+                      "{\"sandbox\": 3}"
+                      "not json"))
+    (claude-queue-ert--with-checkout
+     settings (lambda (root) (should-not (claude-queue--sandboxed-p root))))))
 
 (ert-deftest claude-queue-command-sandboxed-root-lifts-shell-and-network ()
-  "Inside an enrolled project checkout the shell and the network tools
+  "Under the sandbox profile, a project root's shell and network tools
 leave the deny floor, which is then empty: no --settings at all."
   (claude-queue-ert--with-checkout
-   "{\"modules\": [\"git\"], \"applied\": {}}"
+   claude-queue-ert--profile
    (lambda (root)
      (should-not (claude-queue-ert--denied root)))))
 
-(ert-deftest claude-queue-command-unenrolled-root-keeps-floor ()
+(ert-deftest claude-queue-command-unsandboxed-root-keeps-floor ()
   (claude-queue-ert--with-checkout
-   "{\"profile\": \"none\", \"applied\": {}}"
+   "{\"sandbox\": {\"enabled\": false}}"
    (lambda (root)
      (should (equal claude-queue-denied-tools
                     (claude-queue-ert--denied root)))))
@@ -300,7 +288,7 @@ leave the deny floor, which is then empty: no --settings at all."
 (ert-deftest claude-queue-command-sandboxed-lift-can-empty-floor ()
   "A floor consisting only of lifted tools renders no --settings at all."
   (claude-queue-ert--with-checkout
-   "{\"profile\": \"default\", \"applied\": {}}"
+   claude-queue-ert--profile
    (lambda (root)
      (let* ((claude-queue-program "claude")
             (claude-queue-permission-mode nil)
@@ -1149,7 +1137,7 @@ neither inside agent-sandbox; the prompt follows `--'."
                       "--sandbox" "workspace-write" "--model" "o3" "--" "-P")
                     (car (claude-queue-ert--managed-argv 'codex root "o3"))))))
   (claude-queue-ert--with-checkout
-   "{\"modules\": [], \"applied\": {}}"
+   claude-queue-ert--profile
    (lambda (root)
      (should (equal '("codex" "exec" "--json" "--skip-git-repo-check" "--" "-P")
                     (car (claude-queue-ert--managed-argv 'codex root))))))
@@ -1167,7 +1155,7 @@ neither inside agent-sandbox; the prompt follows `--'."
 inline configuration denies the shell and web tools, and on a bare
 root the edit tools too."
   (claude-queue-ert--with-checkout
-   "{\"modules\": [\"git\"], \"applied\": {}}"
+   claude-queue-ert--profile
    (lambda (root)
      (let ((run (claude-queue-ert--managed-argv 'opencode root)))
        (should (equal '("opencode" "run" "--format" "json" "--title" "N"

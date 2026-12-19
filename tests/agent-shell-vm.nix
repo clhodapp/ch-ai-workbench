@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
 # A graphical Emacs, with this layer and the editor configured by Home
-# Manager, opens an OpenCode 2 session in agent-shell inside an enrolled
-# checkout. OpenCode runs whole inside the checkout's sandbox under the
+# Manager, opens an OpenCode 2 session in agent-shell inside a
+# checkout. OpenCode runs whole inside the sandbox profile under the
 # real srt, and talks to a mock model API that answers with a call to
 # the tool list-buffers of the Emacs MCP server. The call crosses the
 # sandbox through the socket agent-sandbox serves the bridge on, and
@@ -114,7 +114,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("mock-inference.service")
     alice("/etc/home-alice/activate")
 
-    alice("git init -q repo && agent-sandbox enroll mock -C repo --quiet")
+    alice("git init -q repo")
 
     with subtest("a resize reaches a command inside the sandbox"):
         alice(

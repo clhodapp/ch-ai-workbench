@@ -24,20 +24,19 @@ def prepare_launcher(root, codex):
     return json.loads(result.stdout)
 
 home = Path.home()
-allowed = home / "clone-a"
-denied = home / "clone-b"
+first_clone = home / "clone-a"
+second_clone = home / "clone-b"
 raw_codex, = sys.argv[1:]
-cli = "agent-sandbox"
-for root, modules in ((allowed, ["vm-runtime", "github"]), (denied, ["vm-runtime", "bare-gh"])):
+for root in (first_clone, second_clone):
     subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run([cli, "enroll", *modules, "-C", str(root), "--quiet"], check=True)
 
-environment_a = prepare_launcher(allowed, raw_codex)
+environment_a = prepare_launcher(first_clone, raw_codex)
 policy_a = json.loads(Path(environment_a["AGENT_SANDBOX_CODEX_POLICY"]).read_text())
-environment_b = prepare_launcher(denied, raw_codex)
+environment_b = prepare_launcher(second_clone, raw_codex)
 assert environment_b["AGENT_SANDBOX_CODEX_POLICY"] != environment_a["AGENT_SANDBOX_CODEX_POLICY"]
 policy_b = json.loads(Path(environment_b["AGENT_SANDBOX_CODEX_POLICY"]).read_text())
-assert policy_a["config"]["default_permissions"] != policy_b["config"]["default_permissions"]
+# Every clone gets the one profile.
+assert policy_a["config"]["default_permissions"] == policy_b["config"]["default_permissions"] == "agent-sandbox"
 
 check = '''import json,os,pathlib,subprocess,socket
 p=subprocess.run(["gh","auth","git-credential","get"],input="protocol=https\\nhost=github.com\\n\\n",text=True,capture_output=True)
@@ -56,17 +55,8 @@ except PermissionError: pass
 else: raise AssertionError("sandbox reached host session bus")
 pathlib.Path("credential-route-passed").touch()
 '''
-# The broker's stub is in the profile; without the github module the
-# sandbox cannot reach its socket.
-negative = '''import pathlib,subprocess
-p=subprocess.run(["github-auth-token"],capture_output=True)
-assert p.returncode != 0 and not p.stdout
-p=subprocess.run(["gh","auth","git-credential","get"],input="protocol=https\\nhost=github.com\\n\\n",text=True,capture_output=True)
-assert p.returncode != 0 and not p.stdout
-pathlib.Path("credential-route-denied").touch()
-'''
-(allowed / "credential-check.py").write_text(check)
-(denied / "credential-denied.py").write_text(negative)
+for root in (first_clone, second_clone):
+    (root / "credential-check.py").write_text(check)
 
 log = (home / "codex-keyring-api.log").open("w")
 server = subprocess.Popen([raw_codex, "app-server"], cwd=home, env=environment_a,
@@ -122,27 +112,29 @@ try:
                        "capabilities": {"experimentalApi": True}})
     server.stdin.write('{"method":"initialized"}\n')
     server.stdin.flush()
-    first = rpc("thread/start", {"cwd": str(allowed), "config": policy_a["config"],
+    first = rpc("thread/start", {"cwd": str(first_clone), "config": policy_a["config"],
                                  "approvalPolicy": "never", "ephemeral": True})
     thread_a = first["thread"]["id"]
     turn(thread_a, "credential-check.py")
-    assert (allowed / "credential-route-passed").exists()
-    # A sync while the thread runs keeps its credential route.
-    (allowed / "credential-route-passed").unlink()
-    subprocess.run([cli, "sync", "-C", str(allowed), "--quiet"], check=True)
+    assert (first_clone / "credential-route-passed").exists()
+    # Another launch, which refreshes every live run's policy, keeps the
+    # running thread's credential route.
+    (first_clone / "credential-route-passed").unlink()
+    prepare_launcher(first_clone, raw_codex)
     assert server.poll() is None
     turn(thread_a, "credential-check.py")
-    assert (allowed / "credential-route-passed").exists()
-    second = rpc("thread/start", {"cwd": str(denied), "config": policy_b["config"],
+    assert (first_clone / "credential-route-passed").exists()
+    second = rpc("thread/start", {"cwd": str(second_clone), "config": policy_b["config"],
                                   "approvalPolicy": "never", "ephemeral": True})
-    turn(second["thread"]["id"], "credential-denied.py")
-    assert (denied / "credential-route-denied").exists()
+    turn(second["thread"]["id"], "credential-check.py")
+    assert (second_clone / "credential-route-passed").exists()
     assert server.poll() is None
-    for root in (allowed, denied):
-        for path in (root / ".codex/config.toml", root / ".agent-sandbox/binding.json",
-                     root / ".agent-sandbox/codex-config.json"):
-            assert "ghp_vm_keyring_fixture" not in path.read_text(), "credential persisted in enrollment"
-    print("PASS: real keyring -> scoped broker -> real gh; route kept across sync; other clone denied")
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "agent-sandbox"
+    for path in (codex_home / "config.toml", state / "codex-config.json",
+                 Path(environment_a["AGENT_SANDBOX_CODEX_POLICY"])):
+        assert "ghp_vm_keyring_fixture" not in path.read_text(), f"credential persisted in {path}"
+    print("PASS: real keyring -> scoped broker -> real gh; route kept across a launch; every clone gets it")
 finally:
     server.terminate()
     server.wait(timeout=15)

@@ -99,12 +99,6 @@ pkgs.testers.runNixOSTest {
               "api.github.com"
             ];
           };
-          bare-gh = {
-            allowedDomains = [
-              "github.com"
-              "api.github.com"
-            ];
-          };
         };
       };
       ch-ai-workbench.codex = {
@@ -149,7 +143,7 @@ pkgs.testers.runNixOSTest {
         alice("printf ghp_vm_keyring_fixture | ${pkgs.libsecret}/bin/secret-tool store --label=github-vm service gh:github.com username vm-alice")
         alice("test \"$(${lib.getExe pkgs.gh} auth token --hostname github.com)\" = ghp_vm_keyring_fixture")
         alice("! grep -q oauth_token ~/.config/gh/hosts.yml")
-    with subtest("a running Codex thread keeps its credential route and the other clone stays denied"):
+    with subtest("a running Codex thread keeps its credential route, which every clone gets"):
         try:
             result = alice(
                 "PYTHONPATH=${sandbox}/${pkgs.python3.sitePackages} "
@@ -157,7 +151,7 @@ pkgs.testers.runNixOSTest {
                 "${lib.getExe llmAgents.codex}"
             )
             print(result)
-            assert "route kept across sync; other clone denied" in result
+            assert "route kept across a launch; every clone gets it" in result
         except Exception:
             print(machine.execute("cat /home/alice/codex-keyring-api.log")[1])
             print(machine.execute("journalctl --no-pager -u home-manager-alice.service | tail -50")[1])

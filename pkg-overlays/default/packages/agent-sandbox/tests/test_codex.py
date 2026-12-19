@@ -8,8 +8,8 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from agent_sandbox.codex import (bwrap_command, check_native_config, configuration,
-                                permission_profile_id, policy_for_command, private_tmp_bindings, socket_boundary_command, refresh_runtime_command_environment)
+from agent_sandbox.codex import (PROFILE, bwrap_command, check_native_config, configuration,
+                                private_tmp_bindings, refresh_runtime_command_environment)
 from agent_sandbox.files import ToolError
 
 
@@ -26,7 +26,7 @@ class CodexTest(unittest.TestCase):
                 "denyRead": ["/srv/private"],
                 "allowRead": ["/srv/private/tool"],
                 "allowWrite": [str(self.root), str(self.scratch), "/state/tool"],
-                "denyWrite": [str(self.root / ".agent-sandbox/binding.json")],
+                "denyWrite": ["/state/agent-sandbox"],
             },
             "network": {
                 "allowedDomains": ["github.com", "*.github.com"],
@@ -39,7 +39,7 @@ class CodexTest(unittest.TestCase):
         config = configuration(self.settings, self.root, self.scratch)
         self.assertEqual(config["approval_policy"], "on-request")
         self.assertNotIn("sandbox_mode", config)
-        profile = config["permissions"][permission_profile_id(self.root)]
+        profile = config["permissions"][PROFILE]
         self.assertEqual(profile["extends"], ":workspace")
         fs = profile["filesystem"]
         self.assertEqual(fs[":slash_tmp"], "read")
@@ -48,13 +48,13 @@ class CodexTest(unittest.TestCase):
         self.assertEqual(fs["/state/tool"], "write")
         self.assertEqual(fs["/srv/private"], "deny")
         self.assertEqual(fs["/srv/private/tool"], "read")
-        self.assertEqual(fs[str(self.root / ".agent-sandbox/binding.json")], "read")
+        self.assertEqual(fs["/state/agent-sandbox"], "read")
         self.assertEqual(fs[str(self.scratch.parent.parent)], "read")
 
     def test_network_is_native_and_deny_wins(self):
         config = configuration(self.settings, self.root, self.scratch)
         self.assertTrue(config["features"]["network_proxy"])
-        net = config["permissions"][permission_profile_id(self.root)]["network"]
+        net = config["permissions"][PROFILE]["network"]
         self.assertTrue(net["enabled"])
         self.assertEqual(net["domains"]["github.com"], "allow")
         self.assertEqual(net["domains"]["blocked.github.com"], "deny")
@@ -63,9 +63,9 @@ class CodexTest(unittest.TestCase):
     def test_public_internet_wildcard_keeps_explicit_domain_denials(self):
         self.settings["network"]["allowedDomains"] = ["*"]
         config = configuration(self.settings, self.root, self.scratch)
-        net = config["permissions"][permission_profile_id(self.root)]["network"]
+        net = config["permissions"][PROFILE]["network"]
         self.assertEqual(net["domains"], {"*": "allow", "blocked.github.com": "deny"})
-        self.assertEqual(config["permissions"][permission_profile_id(self.root)]["filesystem"]["/srv/private"], "deny")
+        self.assertEqual(config["permissions"][PROFILE]["filesystem"]["/srv/private"], "deny")
 
     def test_profile_does_not_change_between_launches(self):
         import copy
@@ -80,12 +80,6 @@ class CodexTest(unittest.TestCase):
         ]
         settings["network"]["allowUnixSockets"][-1] = str(another.parent / "emacs-mcp.sock")
         self.assertEqual(first, configuration(settings, self.root, another))
-
-    def test_two_clones_do_not_share_a_profile_identity(self):
-        other = self.root.parent / "clone-two"
-        first = configuration(self.settings, self.root, self.scratch)
-        second = configuration(self.settings, other, self.scratch)
-        self.assertNotEqual(first["default_permissions"], second["default_permissions"])
 
     def test_command_environment_overrides_cached_native_environment(self):
         args = ["--setenv", "PATH", "/stale/gh", "--", "/bin/codex",
@@ -125,62 +119,17 @@ class CodexTest(unittest.TestCase):
         env = {"LD_PRELOAD": "/nix/store/tool/lib/bridge.so", "AGENT_SANDBOX_UDEV_SOCKET": "/state/udev.sock"}
         new = configuration(settings, self.root, self.scratch, module_env=env)
         with mock.patch("agent_sandbox.run.runtime_dir", return_value=runtime):
-            refresh_runtime_command_environment(self.root, new, {"shell": "/bin/sh", "cli": "/cli"})
+            refresh_runtime_command_environment(new, {"shell": "/bin/sh", "cli": "/cli"})
         value = json.loads(policy_file.read_text())
         self.assertEqual(value["sockets"], ["/run/nix.sock", "/run/old.sock", "/state/udev.sock"])
         self.assertEqual(value["config"], config)
         # A later sync dropping the capability must revoke it while
         # preserving transient launch sockets and the original config.
         with mock.patch("agent_sandbox.run.runtime_dir", return_value=runtime):
-            refresh_runtime_command_environment(self.root, config, {"shell": "/bin/sh", "cli": "/cli"})
+            refresh_runtime_command_environment(config, {"shell": "/bin/sh", "cli": "/cli"})
         dropped = json.loads(policy_file.read_text())
         self.assertNotIn("/state/udev.sock", dropped["sockets"])
         self.assertIn("/run/old.sock", dropped["sockets"])
-
-    def test_moved_thread_uses_only_its_guarded_new_clones_socket_grants(self):
-        other = self.root.parent / "moved"
-        (other / ".agent-sandbox").mkdir(parents=True)
-        manifest = other / ".agent-sandbox/codex-config.json"
-        binding = other / ".agent-sandbox/binding.json"
-        binding.write_text(json.dumps({"modules": ["a16"], "applied": {}}))
-        config = configuration(self.settings, other, self.scratch)
-        config["permissions"][permission_profile_id(other)]["network"]["unix_sockets"] = {"/run/a16.sock": "allow"}
-        manifest.write_text(json.dumps({"target": str(other / ".codex/config.toml"), "applied": config}))
-        native = {"file_system": {"entries": [{"path": {"type": "path", "path": str(p)}, "access": "read"} for p in (manifest, binding)]}}
-        args = ["--sandbox-policy-cwd", str(other), "--permission-profile", json.dumps(native)]
-        old = {"command_env": {"AGENT_SANDBOX_ROOT": str(self.root)}, "sockets": ["/run/old.sock"],
-               "path": "/launch/bin"}
-        result = policy_for_command(args, old)
-        self.assertEqual(result["sockets"], ["/run/a16.sock"])
-        # The guarded clone's config sets no PATH, so the launch PATH stays.
-        self.assertEqual(result["path"], "/launch/bin")
-        self.assertEqual(old["sockets"], ["/run/old.sock"])
-        tail = ["--allow", "/run/old.sock", "--", "/bin/target"]
-        argv, env = socket_boundary_command(tail, "/bin/landlock", old["command_env"], cwd=other, guarded=True)
-        self.assertIn("/run/a16.sock", argv)
-        self.assertNotIn("/run/old.sock", argv)
-        self.assertEqual(env["AGENT_SANDBOX_ROOT"], str(other))
-        with self.assertRaisesRegex(ToolError, "read-only enrollment"):
-            socket_boundary_command(tail, "/bin/landlock", old["command_env"], cwd=other, guarded=False)
-        config["shell_environment_policy"]["set"]["AGENT_SANDBOX_ROOT"] = str(self.root)
-        manifest.write_text(json.dumps({"target": str(other / ".codex/config.toml"), "applied": config}))
-        binding.write_text("{}")  # native synthetic guard, not a real binding
-        inherited, _ = socket_boundary_command(tail, "/bin/landlock", old["command_env"], cwd=other, guarded=False)
-        self.assertEqual(inherited, ["/bin/landlock", *tail])
-        nested = other / ".scratch/cabal-native"
-        nested.mkdir(parents=True)
-        binding.write_text("")  # exact stale native placeholder observed
-        inherited, _ = socket_boundary_command(tail, "/bin/landlock", old["command_env"], cwd=nested, guarded=False)
-        self.assertEqual(inherited, ["/bin/landlock", *tail])
-        nested_args = ["--sandbox-policy-cwd", str(other), "--command-cwd", str(nested)]
-        self.assertIs(policy_for_command(nested_args, old), old)
-        binding.write_text(json.dumps({"modules": ["a16"], "applied": {}}))
-        config["shell_environment_policy"]["set"]["AGENT_SANDBOX_ROOT"] = str(other)
-        manifest.write_text(json.dumps({"target": str(other / ".codex/config.toml"), "applied": config}))
-        native["file_system"]["entries"] = []
-        args[-1] = json.dumps(native)
-        with self.assertRaisesRegex(ToolError, "read-only guards"):
-            policy_for_command(args, old)
 
     def test_secret_environment_cannot_be_persisted_in_runtime_policy(self):
         args = ["--", "/bin/codex", "--apply-seccomp-then-exec", "--", "/bin/sh"]
@@ -188,7 +137,7 @@ class CodexTest(unittest.TestCase):
             bwrap_command(args, {"bwrap": "/bin/bwrap", "sockets": None,
                                  "command_env": {"GH_TOKEN": "not-a-real-token"}})
 
-    def test_sync_repairs_only_the_owning_clones_cached_runtime(self):
+    def test_refresh_repairs_every_live_runtime(self):
         runtime = self.root.parent / "runtimes"
         old = runtime / "run-123"
         (old / "bin").mkdir(parents=True)
@@ -202,12 +151,9 @@ class CodexTest(unittest.TestCase):
         new = configuration(self.settings, self.root, self.scratch)
         base = {"shell": "/bin/sh", "cli": "/current/agent-sandbox", "nativeBwrap": "/current/native-bwrap"}
         with mock.patch("agent_sandbox.run.runtime_dir", return_value=runtime):
-            refresh_runtime_command_environment(self.root.parent / "unrelated", new, base)
-            self.assertEqual(wrapper.read_text(), "old launcher")
-            refresh_runtime_command_environment(self.root, new, base)
+            refresh_runtime_command_environment(new, base)
         value = json.loads(policy_file.read_text())
-        self.assertNotIn("PATH", value["command_env"])
-        self.assertEqual(value["command_env"]["AGENT_SANDBOX_ROOT"], str(self.root))
+        self.assertEqual(value["command_env"], {"SANDBOX_RUNTIME": "1"})
         self.assertEqual(value["bwrap"], "/current/native-bwrap")
         # The runtime keeps the PATH it was launched with.
         self.assertEqual(value["path"], "/launch/bin")
@@ -220,14 +166,31 @@ class CodexTest(unittest.TestCase):
         config = configuration(self.settings, self.root, self.scratch)
         self.assertNotIn("PATH", config["shell_environment_policy"]["set"])
 
+    def test_the_profile_is_one_for_every_checkout(self):
+        other = self.root.parent / "clone-two"
+        self.assertEqual(configuration(self.settings, self.root, self.scratch),
+                         configuration(self.settings, other, self.scratch))
+        self.assertEqual(configuration(self.settings, None, self.scratch)["default_permissions"], "agent-sandbox")
+
+    def test_codex_configuration_is_read_only(self):
+        home = self.root.parent / "codex-home"
+        config = configuration(self.settings, self.root, self.scratch, env={"CODEX_HOME": str(home)})
+        self.assertEqual(config["permissions"][PROFILE]["filesystem"][str(home / "config.toml")], "read")
+
+    def test_a_policy_naming_the_checkout_root_is_refused(self):
+        args = ["--", "/bin/codex", "--apply-seccomp-then-exec", "--", "/bin/sh"]
+        with self.assertRaisesRegex(ToolError, "command environment"):
+            bwrap_command(args, {"bwrap": "/bin/bwrap", "sockets": None,
+                                 "command_env": {"AGENT_SANDBOX_ROOT": "/repo"}})
+
     def test_git_override_is_opt_in_and_keeps_explicit_guards(self):
         self.assertNotIn(str(self.root / ".git"),
-                         configuration(self.settings, self.root, self.scratch)["permissions"][permission_profile_id(self.root)]["filesystem"])
-        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][permission_profile_id(self.root)]["filesystem"]
+                         configuration(self.settings, self.root, self.scratch)["permissions"][PROFILE]["filesystem"])
+        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][PROFILE]["filesystem"]
         self.assertEqual(fs[str(self.root / ".git")], "write")
-        self.assertEqual(fs[str(self.root / ".agent-sandbox/binding.json")], "read")
+        self.assertEqual(fs["/state/agent-sandbox"], "read")
         self.settings["filesystem"]["denyWrite"].append(str(self.root / ".git"))
-        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][permission_profile_id(self.root)]["filesystem"]
+        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][PROFILE]["filesystem"]
         self.assertNotEqual(fs.get(str(self.root / ".git")), "write")
 
     def test_git_pointer_only_reopens_metadata_with_existing_write_grants(self):
@@ -235,7 +198,7 @@ class CodexTest(unittest.TestCase):
         metadata.mkdir(parents=True)
         (metadata / "commondir").write_text("..\n")
         (self.root / ".git").write_text("gitdir: metadata/worktree\n")
-        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][permission_profile_id(self.root)]["filesystem"]
+        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][PROFILE]["filesystem"]
         self.assertEqual(fs[str(metadata)], "write")
         # The common dir is not necessarily a .git directory; resolve
         # the Git pointer rather than assuming a checkout layout.
@@ -243,17 +206,17 @@ class CodexTest(unittest.TestCase):
         outside = Path(self.tmp.name) / "other-repo"
         outside.mkdir()
         (self.root / ".git").write_text(f"gitdir: {outside}\n")
-        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][permission_profile_id(self.root)]["filesystem"]
+        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][PROFILE]["filesystem"]
         self.assertNotIn(str(outside), fs)
         (self.root / ".git").unlink()
         (self.root / ".git").symlink_to(outside, target_is_directory=True)
-        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][permission_profile_id(self.root)]["filesystem"]
+        fs = configuration(self.settings, self.root, self.scratch, git_write=True)["permissions"][PROFILE]["filesystem"]
         self.assertNotIn(str(self.root / ".git"), fs)
 
     def test_no_domains_means_no_network(self):
         self.settings["network"] = {}
         config = configuration(self.settings, self.root, self.scratch)
-        self.assertFalse(config["permissions"][permission_profile_id(self.root)]["network"]["enabled"])
+        self.assertFalse(config["permissions"][PROFILE]["network"]["enabled"])
 
     def test_port_scoped_domain_is_not_silently_widened(self):
         self.settings["network"]["allowedDomains"] = ["example.com:8443"]
@@ -262,14 +225,14 @@ class CodexTest(unittest.TestCase):
 
     def test_local_tests_enable_isolated_network_without_external_domains(self):
         self.settings["network"] = {"allowLocalBinding": True}
-        network = configuration(self.settings, self.root, self.scratch)["permissions"][permission_profile_id(self.root)]["network"]
+        network = configuration(self.settings, self.root, self.scratch)["permissions"][PROFILE]["network"]
         self.assertTrue(network["enabled"])
         self.assertTrue(network["allow_local_binding"])
         self.assertEqual(network.get("domains", {}), {})
 
     def test_explicit_local_binding_denial_is_preserved(self):
         self.settings["network"]["allowLocalBinding"] = False
-        network = configuration(self.settings, self.root, self.scratch)["permissions"][permission_profile_id(self.root)]["network"]
+        network = configuration(self.settings, self.root, self.scratch)["permissions"][PROFILE]["network"]
         self.assertFalse(network["allow_local_binding"])
 
     def test_write_glob_is_not_silently_widened(self):

@@ -3,15 +3,15 @@
 # Home-manager half of agent-sandbox: declares named sandbox
 # *modules* (what one kind of tooling needs inside Claude Code's native
 # sandbox), compiles each into a part, emits the parts plus a registry
-# under $XDG_CONFIG_HOME/agent-sandbox/, and deploys the CLI and
-# the skills-dir plugin. A checkout chooses the set of modules its work
-# needs; the CLI composes the chosen parts into one settings fragment at
-# enroll time, because no evaluation here knows which combinations
-# checkouts will choose. HM never touches checkouts: freshness converges
-# at point of use (the SessionStart hook heals staleness in the session
-# it fires in; an unhealed checkout keeps its previous fragment). No
-# enumeration of enrollments exists anywhere, so nothing breaks when
-# folders move.
+# under $XDG_CONFIG_HOME/agent-sandbox/, and deploys the CLI and the
+# skills-dir plugin. The *profile* is every declared module except those
+# only agents add (`agents.<name>.modules`). The build composes it with
+# the CLI (`agent-sandbox profile`), and activation merges it into
+# ~/.claude/settings.json through the claude-code module's settings
+# merger, so every Claude Code session of the user runs inside it, in
+# whatever directory it starts. `agent-sandbox run` runs OpenCode and
+# Codex inside the profile plus the agent's own modules. No value of the
+# profile depends on a checkout.
 #
 # Upstream references; check these when a Claude Code update changes
 # sandbox behavior or before emitting new keys:
@@ -30,25 +30,25 @@
 # - `failIfUnavailable = true` is mandatory: without it, sandbox *init*
 #   failure silently disables sandboxing for the whole session
 #   (fail-open); `allowUnsandboxedCommands = false` does not cover init
-#   failure. The CLI's composer emits both for every enrollment.
+#   failure. The CLI's composer emits both in every profile.
 # - Rules are passed through the exec environment: fragments have a hard
 #   size ceiling (~128KB single-string). The composer refuses a
 #   composition past a conservative 100KB, and each part's build fails
 #   if the part alone is past it.
 # - The Bash tool follows $SHELL (documented: tools-reference sources
 #   rc files "depending on your shell", snapshot at session start), so
-#   every enrollment pins env.SHELL, through the documented env
+#   the profile pins env.SHELL, through the documented env
 #   mechanism, to the base part's non-interactive bash or to the socket
 #   shell that enforces the unix-socket allowlist. Claude Code takes
 #   $SHELL only when its file name is bash or zsh, so every shell
 #   pinned there is named one of those.
 #
-# Fragments set no PATH: sandboxed commands run with the PATH the Claude
-# Code process has, the user's profile, plus what the direnv hook of the
-# claude-code module loads. The sandbox runtime finds bubblewrap and
-# socat there, so this module installs runtime.sandboxTools into the
-# profile, together with the wrappers that act only inside an enrolled
-# session and exec the real tool everywhere else: ssh, gh (with
+# The profile sets no PATH: sandboxed commands run with the PATH the
+# Claude Code process has, the user's profile, plus what the direnv hook
+# of the claude-code module loads. The sandbox runtime finds bubblewrap
+# and socat there, so this module installs runtime.sandboxTools into the
+# user's profile, together with the wrappers that act only inside a
+# sandbox of the profile and exec the real tool everywhere else: ssh, gh (with
 # githubKeyring), bwrap, and a stub per trusted executable. Where the
 # claude-code module is imported, the ssh, gh and bwrap wrappers also go
 # into one directory that its direnv hook keeps at the front of PATH, so
@@ -182,29 +182,16 @@ let
     exec "$real" "$@"
   '';
 
-  # An `ssh` that redirects config to the checkout's owned creds copy.
-  # Inside the sandbox, ssh rejects the store-symlinked ~/.ssh/config
-  # ("Bad owner or permissions": the userns maps its root owner to
-  # nobody). The session-start hook writes an owned copy at the
-  # ENROLLED-CHECKOUT root: <root>/.agent-sandbox/creds/ssh_config,
-  # beside the binding file (.agent-sandbox/binding.json).
-  # This wrapper points ssh at it with -F, then passes through every
-  # argument the sandbox's injected GIT_SSH_COMMAND supplies (the CONNECT
-  # ProxyCommand included): git invokes `ssh` by bare name, and the
-  # profile's ssh is this wrapper.
-  #
-  # Finding the enrolled root: prefer AGENT_SANDBOX_ROOT, which the
-  # CLI writes into the checkout's settings env, the only channel that
-  # reaches a Bash command cwd-independently (hooks can't inject env;
-  # CLAUDE_PROJECT_DIR is hook-only). This is authoritative: it names the
-  # checkout the session is enrolled in, regardless of where the
-  # command's cwd has wandered. Fallback (an un-applied checkout, or a
-  # stale session predating this key): walk up from $PWD to the binding file.
-  # That is correct whenever cwd is inside the checkout, and it is NOT
-  # `git rev-parse --show-toplevel`, which gives the SUBMODULE root in the
-  # multi-repo case, while the creds live at the OUTER enrolled root
-  # beside the binding file. Outside the sandbox, or with no root or copy, it
-  # falls through to real ssh unchanged, so it is inert there.
+  # An `ssh` that redirects config to the owned creds copy. Inside the
+  # sandbox, ssh rejects the store-symlinked ~/.ssh/config ("Bad owner or
+  # permissions": the userns maps its root owner to nobody). Activation,
+  # the session-start hook and `agent-sandbox run` write an owned copy to
+  # $XDG_STATE_HOME/agent-sandbox/creds/ssh_config. Inside a sandbox
+  # (SANDBOX_RUNTIME set) this wrapper points ssh at it with -F, then
+  # passes through every argument the sandbox's injected GIT_SSH_COMMAND
+  # supplies (the CONNECT ProxyCommand included): git invokes `ssh` by
+  # bare name, and the profile's ssh is this wrapper. Outside the
+  # sandbox, or without the copy, it runs the real ssh unchanged.
   sshWrapper = pkgs.writeShellScriptBin "ssh" ''
     ${realOnPath "ssh" "${cfg.runtime.opensshPackage}/bin/ssh"}
     transport=()
@@ -224,25 +211,20 @@ let
       esac
       transport=(-o "ProxyCommand=${pkgs.socat}/bin/socat - PROXY:$host:%h:%p,proxyport=$port")
     fi
-    if [ -n "''${SANDBOX_RUNTIME:-}" ]; then
-      root=''${AGENT_SANDBOX_ROOT:-}
-      if [ -z "$root" ]; then
-        d=$PWD
-        while [ "$d" != / ]; do
-          if [ -f "$d/.agent-sandbox/binding.json" ]; then
-            root=$d
-            break
-          fi
-          d=$(dirname "$d")
-        done
-      fi
-      cfgfile="$root/.agent-sandbox/creds/ssh_config"
-      if [ -n "$root" ] && [ -f "$cfgfile" ]; then
-        exec "$real" -F "$cfgfile" "''${transport[@]}" "$@"
-      fi
+    cfgfile=${lib.escapeShellArg credsSshConfig}
+    if [ -n "''${SANDBOX_RUNTIME:-}" ] && [ -f "$cfgfile" ]; then
+      exec "$real" -F "$cfgfile" "''${transport[@]}" "$@"
     fi
     exec "$real" "''${transport[@]}" "$@"
   '';
+
+  # The user's agent-sandbox state, which the profile write-guards: the
+  # owned credential copies, the record of what was applied to Codex's
+  # configuration, and the sockets of trusted executables.
+  stateDir = "${config.xdg.stateHome}/agent-sandbox";
+  credsSshConfig = "${stateDir}/creds/${cfg.credentials.ssh-config.target}";
+  # Scratch that sandboxed commands write, outside the guarded state.
+  cacheDir = "${config.xdg.cacheHome}/agent-sandbox";
 
   runtimeShell = "${cfg.runtime.shellPackage}${cfg.runtime.shellPackage.shellPath}";
 
@@ -265,8 +247,7 @@ let
   # socket shell; the CLI's composer writes it (SOCKETS_ENV_VAR there).
   socketsEnvVar = "AGENT_SANDBOX_UNIX_SOCKETS";
 
-  # The SHELL of every enrollment whose chosen modules declare unix
-  # sockets. It narrows connect() back to the composed allowlist with
+  # The SHELL of a profile whose modules declare unix sockets. It narrows connect() back to the composed allowlist with
   # Landlock before exec'ing the base bash: upstream's Linux seccomp
   # filter is all-or-nothing, so the fragment opens it
   # (allowAllUnixSockets) and this layer re-narrows. That is a real reach
@@ -277,8 +258,9 @@ let
   # (anthropics/claude-code#44180).
   #
   # The allowlist arrives one path per line in the settings env, because
-  # the set of modules (and so the list) is chosen per checkout after
-  # this script is built. The settings files are write-guarded at the
+  # the list is composed after this script is built (a whole agent's run
+  # adds its own modules and the socket of its Emacs MCP server). The
+  # settings files are write-guarded at the
   # sandbox and permission layers, and a Landlock domain only narrows
   # once applied, so a command cannot widen the list for itself or its
   # children. The shim treats an empty list as "no socket narrowing", so
@@ -369,9 +351,9 @@ let
   devicesEnvVar = "AGENT_SANDBOX_DEVICES";
 
   # The `bwrap` of the profile, which takes priority over the one in
-  # runtime.sandboxTools. Outside an enrolled session (no
-  # AGENT_SANDBOX_ROOT and no device list in the environment) it execs
-  # the real bwrap unchanged. Claude Code builds each sandbox with its
+  # runtime.sandboxTools. Without the device list variable in the
+  # environment, which every composition sets (empty when no module
+  # lists a device), it execs the real bwrap unchanged. Claude Code builds each sandbox with its
   # filesystem binds first and `--dev /dev` after them. That mounts a
   # fresh /dev holding only null, zero, random, tty and a few others over
   # anything bound there. Claude Code binds allowRead and allowWrite
@@ -420,7 +402,7 @@ let
     fi
     unset AGENT_SANDBOX_NATIVE_BWRAP_ACTIVE
     ${realOnPath "bwrap" (lib.getExe' pkgs.bubblewrap "bwrap")}
-    if [ -z "''${AGENT_SANDBOX_ROOT:-}''${${devicesEnvVar}:-}" ]; then
+    if [ -z "''${${devicesEnvVar}+set}" ]; then
       exec "$real" "$@"
     fi
     builds=false
@@ -493,8 +475,8 @@ let
     exec "$real" "''${args[@]}"
   '';
 
-  # What every enrollment gets whatever modules it chooses: the shells
-  # and the helpers the CLI runs agents with.
+  # What every composition gets whatever its modules: the shells and the
+  # helpers the CLI runs agents with.
   basePart = pkgs.writeText "agent-sandbox-part-base.json" (
     builtins.toJSON {
       shell = runtimeShell;
@@ -506,7 +488,7 @@ let
       setsid = "${pkgs.util-linux}/bin/setsid";
       bwrap = "${devicesBwrap}/bin/bwrap";
       nativeBwrap = "${nativeTmpBwrap}";
-      nativeTmpRoot = "${config.xdg.stateHome}/agent-sandbox/tmp";
+      nativeTmpRoot = "${cacheDir}/tmp";
       cli = lib.getExe cfg.package;
       configMerger = lib.getExe (workbenchPackage "agent-config");
       landlock = "${nativeSocketBoundary}";
@@ -595,8 +577,8 @@ let
 
         # extraSettings and extraEnv transport keys the composer does NOT
         # generate. The generated keys carry the module's guarantees (the
-        # fail-closed posture, SHELL, the checkout root, the socket
-        # allowlist, the device list) and may not be overridden through
+        # fail-closed posture, SHELL, the socket allowlist, the device
+        # list) and may not be overridden through
         # the escape hatch. PATH stays as the Claude Code process has it:
         # a fragment PATH would replace the profile and the direnv layer
         # for the whole session. Wanting a different value for one of
@@ -611,7 +593,6 @@ let
             ("settings", ["env"]),
             ("env", ["PATH"]),
             ("env", ["SHELL"]),
-            ("env", ["AGENT_SANDBOX_ROOT"]),
             ("env", ["${socketsEnvVar}"]),
             ("env", ["${devicesEnvVar}"]),
         ]
@@ -647,11 +628,10 @@ let
   trustedExec = workbenchPackage "trusted-exec";
 
   # The socket of each trusted executable. Composition writes socket
-  # paths into a checkout's settings at enroll time, so the path must be
-  # known at evaluation. $XDG_RUNTIME_DIR holds the uid, which the
+  # paths into the profile, so the path must be known at evaluation. $XDG_RUNTIME_DIR holds the uid, which the
   # evaluation of a home-manager configuration does not know, so the sockets live under the state
   # directory instead.
-  trustedSocketDir = "${config.xdg.stateHome}/agent-sandbox/trusted";
+  trustedSocketDir = "${stateDir}/trusted";
   trustedSocket = name: "${trustedSocketDir}/${name}.sock";
   trustedUnit = name: "agent-sandbox-trusted-${name}";
 
@@ -732,9 +712,23 @@ let
     "StandardError"
   ];
 
-  partXdgPath = name: "agent-sandbox/parts/${name}.json";
-  partAbsPath = name: "${config.xdg.configHome}/${partXdgPath name}";
-  moduleXdgName = name: "module-${name}";
+  modulePartFiles = lib.mapAttrs modulePart cfg.modules;
+
+  # The modules of the profile: every declared module except those only
+  # agents add.
+  agentModules = lib.unique (lib.concatMap (agent: agent.modules) (lib.attrValues cfg.agents));
+  profileModules = lib.filter (name: !(lib.elem name agentModules)) (lib.attrNames cfg.modules);
+
+  # What no sandboxed command may write: the settings that hold the
+  # profile, the registry and parts it is composed from, and the state
+  # directory (credential copies, the Codex record, trusted sockets).
+  # Writing any of them would widen the profile, forge a credential copy
+  # or answer for a trusted executable.
+  guards = [
+    "${config.home.homeDirectory}/.claude/settings.json"
+    "${config.xdg.configHome}/agent-sandbox"
+    stateDir
+  ];
 
   # What `agent-sandbox run` starts in place of the srt CLI: the same
   # sandbox through sandbox-runtime's library, which can also honor a
@@ -765,61 +759,53 @@ let
 
   registry = pkgs.writeText "agent-sandbox-registry.json" (
     builtins.toJSON {
-      base = partAbsPath "base";
-      modules = lib.mapAttrs (name: _: partAbsPath (moduleXdgName name)) cfg.modules;
-      inherit (cfg) baseModules;
-      # source and target for the session-start hook to materialize as
-      # owned copies under the checkout's creds dir. A null source makes
-      # an empty 0600 drop point for a runtime provisioner.
+      base = "${basePart}";
+      modules = lib.mapAttrs (_: part: "${part}") modulePartFiles;
+      profile = profileModules;
+      # source and target for activation and the session-start hook to
+      # materialize as owned copies under the state directory's creds
+      # dir. A null source makes an empty 0600 drop point for a runtime
+      # provisioner.
       credentials = lib.mapAttrs (_: c: {
         inherit (c) source target;
       }) cfg.credentials;
       # What `agent-sandbox run` needs for an agent that runs whole
-      # inside the sandbox: the agents, the srt that enforces the rules,
-      # and the paths the baseline write-guards, which a whole agent
-      # could otherwise write.
+      # inside the sandbox: the agents and the srt that enforces the
+      # rules.
       inherit (cfg) agents;
       srt = if cfg.runtime.sandboxRuntimePackage == null then null else lib.getExe srtLauncher;
-      guards = monotoneBaseline.sandbox.filesystem.denyWrite;
+      inherit guards;
+      # Where the session-start hook points a background job's scratch;
+      # the profile makes it writable.
+      jobScratch = "${cacheDir}/jobs";
+      # The services every sandbox shares, which `agent-sandbox show`
+      # reports: name to description, systemd user unit and socket.
+      services = { };
       # The Emacs MCP bridge `agent-sandbox run` serves to an agent inside
       # the sandbox, from outside it.
       emacsMcp = cfg.emacsMcpCommand;
     }
   );
 
-  # The user's index of checkouts that chose a module for a limited time.
-  # The expiry timer reads it; an agent that could edit it could keep a
-  # module past its deadline.
-  #
-  # The baseline also guards the binding file's old place,
-  # .claude/claude-code-sandbox.json: the CLI moves a binding file found there
-  # into .agent-sandbox/ when the checkout has no binding yet, so a file
-  # an agent wrote there would become a binding.
-  expiringIndex = "${config.xdg.stateHome}/agent-sandbox/expiring.json";
+  # The Claude Code profile, composed by the CLI from the registry above.
+  profile =
+    pkgs.runCommand "agent-sandbox-profile.json"
+      {
+        nativeBuildInputs = [ cfg.package ];
+      }
+      ''
+        mkdir config
+        ln -s ${registry} config/registry.json
+        AGENT_SANDBOX_CONFIG=$PWD/config agent-sandbox profile > "$out"
+      '';
 
-  monotoneBaseline = {
-    sandbox = {
-      enabled = true;
-      filesystem.denyWrite = [
-        ".claude/settings.json"
-        ".claude/settings.local.json"
-        ".agent-sandbox/binding.json"
-        ".agent-sandbox/codex-config.json"
-        ".codex/config.toml"
-        ".claude/claude-code-sandbox.json"
-        expiringIndex
-      ];
-    };
-    permissions.deny = [
-      "Edit(.claude/settings.json)"
-      "Edit(.claude/settings.local.json)"
-      "Edit(.agent-sandbox/binding.json)"
-      "Edit(.agent-sandbox/codex-config.json)"
-      "Edit(.codex/config.toml)"
-      "Edit(.claude/claude-code-sandbox.json)"
-      "Edit(/${expiringIndex})"
-    ];
-  };
+  # The rules that keep Claude Code's file tools off the guarded paths,
+  # as the sandbox's denyWrite keeps sandboxed commands off them.
+  guardRules = [
+    "Edit(/${config.home.homeDirectory}/.claude/settings.json)"
+    "Edit(/${config.xdg.configHome}/agent-sandbox/**)"
+    "Edit(/${stateDir}/**)"
+  ];
 
   trustedExecutable = lib.types.submodule {
     options = {
@@ -904,11 +890,11 @@ let
     };
   };
 
-  # Every list grant below is unioned across the modules a checkout
-  # chooses, so a module states only what the tooling it adds needs. The
-  # uniform missing-ness convention: null (the default) contributes
+  # Every list grant below is unioned across the modules of a
+  # composition, so a module states only what the tooling it adds needs.
+  # The uniform missing-ness convention: null (the default) contributes
   # nothing; any non-null value, including [] or {}, puts the key in the
-  # composed fragment and in the tool-managed merge domain.
+  # composed fragment.
   sandboxModule = lib.types.submodule {
     options = {
       udevMonitor = lib.mkOption {
@@ -941,7 +927,7 @@ let
         type = lib.types.listOf lib.types.str;
         default = [ ];
         description = ''
-          Other sandbox modules a checkout gets whenever it chooses this
+          Other sandbox modules a composition gets whenever it has this
           one. For example, a `github` module can require `git`.
         '';
       };
@@ -989,9 +975,8 @@ let
           The module also sets GIT_CONFIG_GLOBAL to a git config that
           includes the user's global git config and names gh as the
           credential helper for github.com, so git over HTTPS uses the
-          same token. No token is written to enrollment files or native
-          policy JSON, and the module does not grant the session D-Bus
-          socket.
+          same token. No token is written to the profile or native policy
+          JSON, and the module does not grant the session D-Bus socket.
         '';
       };
       allowedDomains = lib.mkOption {
@@ -999,9 +984,9 @@ let
         default = null;
         description = ''
           Network domains sandboxed commands may reach. Domains union
-          across the chosen modules, so an empty list does not deny the
-          domains another module allows; it only puts an (empty)
-          allowlist in the fragment when no chosen module lists any.
+          across the modules, so an empty list does not deny the domains
+          another module allows; it only puts an (empty) allowlist in the
+          fragment when no module lists any.
         '';
       };
       deniedDomains = lib.mkOption {
@@ -1014,8 +999,8 @@ let
         default = null;
         description = ''
           Commands that run OUTSIDE the sandbox entirely. Each entry is
-          a hole in every enrollment that chooses this module, so grant
-          what the command needs inside the sandbox where that works.
+          a hole in every sandbox this module is part of, so grant what
+          the command needs inside the sandbox where that works.
         '';
       };
       allowUnixSockets = lib.mkOption {
@@ -1069,8 +1054,8 @@ let
         type = lib.types.listOf lib.types.str;
         default = [ ];
         description = ''
-          Names from `trustedExecutables` that a checkout choosing this
-          module may run. Each puts the executable's socket in the
+          Names from `trustedExecutables` that a sandbox with this module
+          may run. Each puts the executable's socket in the
           unix-socket allowlist; the stub of that name is in the
           profile. The program
           runs outside Claude Code's sandbox with the access of the user,
@@ -1083,9 +1068,9 @@ let
         description = ''
           Plainly allow every unix socket on the host (upstream's
           boolean; no Landlock narrowing). This is a large capability
-          grant; prefer allowUnixSockets. `true` in any chosen module
-          wins over every module's list. `false` holds only while no
-          chosen module lists sockets: a non-empty composed list opens
+          grant; prefer allowUnixSockets. `true` in any module wins over
+          every module's list. `false` holds only while no module lists
+          sockets: a non-empty composed list opens
           the upstream filter and narrows it back with Landlock.
         '';
       };
@@ -1093,8 +1078,8 @@ let
         type = lib.types.nullOr (lib.types.attrsOf lib.types.str);
         default = null;
         description = ''
-          Extra env vars carried by the fragment. Two chosen modules
-          that set one variable to different values make enrollment
+          Extra env vars carried by the fragment. Two modules that set
+          one variable to different values make the profile's build
           fail.
         '';
       };
@@ -1105,9 +1090,9 @@ let
           Deep-merged into the composed fragment: freeform passthrough
           (RFC-42 style) for settings keys this module does not
           generate, e.g. autoAllowBashIfSandboxed. The settings
-          loader of Claude Code validates the keys. Lists union across modules; two
-          chosen modules that set one scalar to different values make
-          enrollment fail. Generated keys (the fail-closed posture, the
+          loader of Claude Code validates the keys. Lists union across
+          modules; two modules that set one scalar to different values
+          make the profile's build fail. Generated keys (the fail-closed posture, the
           filesystem and network rules, env) may not be overridden here:
           the part's build fails on collision.
         '';
@@ -1116,6 +1101,17 @@ let
   };
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [ "ch-ai-workbench" "agent-sandbox" "baseModules" ] ''
+      Every declared sandbox module that no agent lists in
+      `agents.<name>.modules` is in the profile; delete this option.
+    '')
+    (lib.mkRemovedOptionModule [ "ch-ai-workbench" "agent-sandbox" "baseline" "install" ] ''
+      The profile, its write guards included, is merged into
+      ~/.claude/settings.json through the claude-code module's settings.
+    '')
+  ];
+
   options.ch-ai-workbench.agent-sandbox = {
     enable = lib.mkEnableOption "nix-declared agent-sandbox modules";
 
@@ -1130,11 +1126,11 @@ in
       type = lib.types.package;
       default = workbenchPackage "agent-sandbox-plugin";
       defaultText = lib.literalExpression "pkgs.ch-ai-workbench.agent-sandbox-plugin";
-      description = "The skills-dir plugin (ceremony skill + advisory hooks).";
+      description = "The skills-dir plugin (advisory session-start hook and the agent tools).";
     };
 
-    # Everything an enrollment needs beyond its chosen modules lives
-    # here, in one visible surface. These are not optional conveniences:
+    # Everything a sandbox needs beyond its modules lives here, in one
+    # visible surface. These are not optional conveniences:
     # the spike showed each one's absence breaks sandboxed sessions
     # outright.
     runtime = {
@@ -1169,7 +1165,7 @@ in
         default = pkgs.bashNonInteractive;
         defaultText = lib.literalExpression "pkgs.bashNonInteractive";
         description = ''
-          Pinned as env.SHELL in every enrollment without a unix-socket
+          Pinned as env.SHELL in every composition without a unix-socket
           allowlist (the socket shell execs it in the others): the Bash
           tool follows $SHELL, and non-interactive bash keeps the
           session-start rc snapshot free of login-shell config.
@@ -1181,7 +1177,7 @@ in
         defaultText = lib.literalExpression "pkgs.openssh";
         description = ''
           The real ssh the ssh wrapper execs (with -F pointing at the
-          checkout's owned config copy inside the sandbox). Pinned so
+          owned config copy inside the sandbox). Pinned so
           the wrapper never resolves itself.
         '';
       };
@@ -1193,7 +1189,7 @@ in
           ];
           default = "open";
           description = ''
-            What an enrollment with a unix-socket allowlist does on a
+            What a sandbox with a unix-socket allowlist does on a
             kernel whose Landlock cannot enforce it (ABI < 9, i.e. before
             7.1; Ubuntu 24.04 HWE kernels, for instance). "open" warns
             once per command and leaves sockets as the upstream sandbox
@@ -1227,10 +1223,11 @@ in
       '';
       description = ''
         Named sandbox modules, each saying what one kind of tooling needs
-        inside the sandbox. A checkout opts into a set of them with
-        `agent-sandbox enroll MODULE...`; the CLI composes the set
-        (plus baseModules and everything they require) into the
-        checkout's sandbox settings.
+        inside the sandbox. Every module that no agent lists in its
+        `modules` is in the profile, which every Claude Code session runs
+        inside, and which `agent-sandbox run` gives OpenCode and Codex
+        together with their own modules. `agent-sandbox show` describes
+        what the profile allows.
       '';
     };
 
@@ -1262,8 +1259,8 @@ in
         signals and exit status over the connection. The program starts
         with the access of the user, a superset of what Claude Code's
         sandbox allows, and `serviceConfig` locks it down. A sandbox module grants the executable by
-        listing its name in the module's `trustedExecutables`. A checkout
-        choosing that module then gets the socket in its unix-socket
+        listing its name in the module's `trustedExecutables`. Every
+        sandbox with that module then gets the socket in its unix-socket
         allowlist. The stub named `<name>` that speaks to the socket is
         installed in the profile.
 
@@ -1278,23 +1275,13 @@ in
       '';
     };
 
-    baseModules = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = ''
-        Modules every enrollment gets in addition to the modules the
-        checkout chooses, for grants no checkout should go without.
-        An abandoned checkout gets none.
-      '';
-    };
-
     emacsMcpCommand = lib.mkOption {
       type = lib.types.nullOr (lib.types.listOf lib.types.str);
       default = null;
       description = ''
         The Emacs MCP bridge, which `agent-sandbox run` starts outside
         the sandbox for an agent inside it, one per connection, in the
-        checkout root. The agent reaches it through a socket of the run;
+        checkout the agent started in. The agent reaches it through a socket of the run;
         the Emacs daemon socket itself stays out of the sandbox, because
         a process that holds it can evaluate any Lisp. The
         emacs-integration module sets it. Null serves no Emacs MCP
@@ -1318,9 +1305,10 @@ in
               type = lib.types.listOf lib.types.str;
               default = [ ];
               description = ''
-                Sandbox modules this agent always adds to the checkout's
-                set: what running the agent itself needs, such as its
-                package, its state directories and its API hosts.
+                Sandbox modules this agent adds to the profile: what
+                running the agent itself needs, such as its package, its
+                state directories and its API hosts. A module an agent
+                lists is not in the profile of Claude Code.
               '';
             };
             args = lib.mkOption {
@@ -1344,9 +1332,9 @@ in
       description = ''
         Agents launched through `agent-sandbox run AGENT -- COMMAND`.
         The codex backend compiles native command permissions; srt runs
-        the whole agent under sandbox-runtime. Both compose the checkout's
-        modules, baseModules and the agent's modules. Elsewhere the command
-        runs unchanged. The codex and opencode modules declare their agents.
+        the whole agent under sandbox-runtime. Both compose the profile
+        and the agent's modules, with the checkout the agent starts in
+        writable. The codex and opencode modules declare their agents.
       '';
     };
 
@@ -1360,8 +1348,8 @@ in
                 type = lib.types.nullOr lib.types.str;
                 default = null;
                 description = ''
-                  Absolute path whose *content* the session-start hook
-                  copies into the checkout's credentials dir, owned by
+                  Absolute path whose *content* activation and the
+                  session-start hook copy into the credentials dir, owned by
                   the invoking user (so it survives the sandbox userns
                   mapping of root to nobody that makes store-symlinked
                   dotfiles unreadable to tools that strict-check config
@@ -1382,37 +1370,29 @@ in
       );
       default = { };
       description = ''
-        Config/credential files the session-start hook materializes as
-        user-owned copies under
-        <checkout>/.agent-sandbox/creds/, so sandboxed tools
-        can read them. Point tools at a copy with a module `extraEnv`
-        entry or a wrapper like the ssh one; the credentials dir path is
-        knowable at enroll time. Built-ins wire ssh and git below.
+        Config/credential files that activation and the session-start
+        hook materialize as user-owned copies under
+        $XDG_STATE_HOME/agent-sandbox/creds/, so sandboxed tools can read
+        them. Point tools at a copy with a module `extraEnv` entry or a
+        wrapper like the ssh one; the credentials dir path is known when
+        the configuration evaluates. Built-ins wire ssh below.
       '';
     };
 
-    baseline = {
-      install = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          Install the monotone baseline as ~/.claude/settings.json.
-          Leave false when user-scope Claude settings are managed
-          elsewhere and merge `baseline.settings` there instead.
-        '';
-      };
-      settings = lib.mkOption {
-        type = lib.types.attrs;
-        readOnly = true;
-        default = monotoneBaseline;
-        description = ''
-          The monotone user-scope content (never-retracted keys only:
-          sandbox on, settings write-guard at both the sandbox and
-          permissions layers). Arrays merge across scopes and denies are
-          irrevocable from below, so only content like this is safe at
-          user scope.
-        '';
-      };
+    migrateDirectories = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ config.home.homeDirectory ];
+      defaultText = lib.literalExpression "[ config.home.homeDirectory ]";
+      description = ''
+        The directories `agent-sandbox migrate` walks, once, at the first
+        activation of this module: every checkout under them that still
+        holds per-checkout sandbox files (`.agent-sandbox/binding.json`
+        and the fragment it applied to `.claude/settings.local.json`, or
+        a Codex profile in `.codex/config.toml`) loses them, and so does
+        every linked worktree their git directories register. The walk
+        skips git directories, dependency trees, caches and the Nix
+        profile links.
+      '';
     };
 
     plugin.enable = lib.mkOption {
@@ -1441,13 +1421,6 @@ in
             unknownIn = names: lib.filter (n: !(lib.elem n known)) names;
           in
           [
-            {
-              assertion = unknownIn cfg.baseModules == [ ];
-              message = ''
-                agent-sandbox: baseModules names undeclared modules:
-                ${lib.concatStringsSep ", " (unknownIn cfg.baseModules)}
-              '';
-            }
             {
               assertion =
                 !(lib.any (a: a.backend == "srt") (lib.attrValues cfg.agents))
@@ -1551,7 +1524,7 @@ in
           ) cfg.trustedExecutables
           // lib.optionalAttrs udevMonitorEnabled {
             agent-sandbox-udev-monitor = {
-              Unit.Description = "Host uevent monitor sockets for enrolled sandboxes";
+              Unit.Description = "Host uevent monitor sockets for agent sandboxes";
               Socket = {
                 ListenStream = udevMonitorSocket;
                 SocketMode = "0600";
@@ -1561,70 +1534,45 @@ in
             };
           };
 
-        # A session reads its sandbox rules at launch, before its SessionStart
-        # hook runs, so the hook alone would let the first session after a
-        # deadline start with the expired module. The timer drops due modules
-        # from every checkout in the expiring index.
-        systemd.user.timers.agent-sandbox-expire = {
-          Unit.Description = "Drop expired agent-sandbox modules";
-          Timer = {
-            OnCalendar = "*:0/10";
-            Persistent = true;
-          };
-          Install.WantedBy = [ "timers.target" ];
-        };
-
-        systemd.user.services = {
-          agent-sandbox-expire = {
-            Unit.Description = "Drop expired agent-sandbox modules";
-            Service = {
-              Type = "oneshot";
-              ExecStart = "${lib.getExe' cfg.package "agent-sandbox"} expire";
-              Environment = [
-                "XDG_CONFIG_HOME=${config.xdg.configHome}"
-                "XDG_STATE_HOME=${config.xdg.stateHome}"
-              ];
-            };
-          };
-        }
-        // lib.optionalAttrs udevMonitorEnabled {
-          agent-sandbox-udev-monitor = {
-            Unit.Description = "Issue only host NETLINK_KOBJECT_UEVENT sockets";
-            Service = {
-              ExecStart = "${udevMonitorBridge}/bin/udev-monitor-broker";
-              NoNewPrivileges = true;
-              RestrictAddressFamilies = [
-                "AF_UNIX"
-                "AF_NETLINK"
-              ];
-              UMask = "0077";
-            };
-          };
-        }
-        // lib.mapAttrs' (
-          name: executable:
-          lib.nameValuePair "${trustedUnit name}@" {
-            Unit = {
-              Description = "agent-sandbox trusted executable ${name} (one call)";
-              CollectMode = "inactive-or-failed";
-            };
-            Service = {
-              NoNewPrivileges = true;
-            }
-            // executable.serviceConfig
-            // {
-              ExecStart = lib.concatMapStringsSep " " systemdWord (trustedServeCommand executable);
-              StandardInput = "socket";
-              StandardOutput = "journal";
-              StandardError = "journal";
-            }
-            // lib.optionalAttrs (executable.environment != { }) {
-              Environment = lib.mapAttrsToList (
-                var: value: "\"${lib.replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] "${var}=${value}"}\""
-              ) executable.environment;
+        systemd.user.services =
+          lib.optionalAttrs udevMonitorEnabled {
+            agent-sandbox-udev-monitor = {
+              Unit.Description = "Issue only host NETLINK_KOBJECT_UEVENT sockets";
+              Service = {
+                ExecStart = "${udevMonitorBridge}/bin/udev-monitor-broker";
+                NoNewPrivileges = true;
+                RestrictAddressFamilies = [
+                  "AF_UNIX"
+                  "AF_NETLINK"
+                ];
+                UMask = "0077";
+              };
             };
           }
-        ) cfg.trustedExecutables;
+          // lib.mapAttrs' (
+            name: executable:
+            lib.nameValuePair "${trustedUnit name}@" {
+              Unit = {
+                Description = "agent-sandbox trusted executable ${name} (one call)";
+                CollectMode = "inactive-or-failed";
+              };
+              Service = {
+                NoNewPrivileges = true;
+              }
+              // executable.serviceConfig
+              // {
+                ExecStart = lib.concatMapStringsSep " " systemdWord (trustedServeCommand executable);
+                StandardInput = "socket";
+                StandardOutput = "journal";
+                StandardError = "journal";
+              }
+              // lib.optionalAttrs (executable.environment != { }) {
+                Environment = lib.mapAttrsToList (
+                  var: value: "\"${lib.replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] "${var}=${value}"}\""
+                ) executable.environment;
+              };
+            }
+          ) cfg.trustedExecutables;
 
         # Built-in: an owned copy of ~/.ssh/config, so sandboxed git-over-ssh
         # works (the store-symlinked original is rejected by ssh's config
@@ -1637,8 +1585,8 @@ in
         };
 
         # The wrappers take priority over the ssh, gh and bwrap of other
-        # packages in the profile; each execs the real tool outside an
-        # enrolled session.
+        # packages in the profile; each execs the real tool outside a
+        # sandbox of the profile.
         home.packages = [
           cfg.package
           (lib.hiPrio sshWrapper)
@@ -1648,36 +1596,41 @@ in
         ++ lib.optional githubKeyringEnabled (lib.hiPrio githubCli)
         ++ lib.mapAttrsToList trustedStub cfg.trustedExecutables;
 
-        # Every enrolled checkout holds an .agent-sandbox/ directory (the
-        # binding, owned credential copies and job scratch). None of it is
-        # repo content, so the exclusion is global rather than one
-        # .gitignore per repo. Only takes effect where programs.git is
-        # enabled; this module does not enable it.
-        programs.git.ignores = [ "**/.agent-sandbox/" ];
+        xdg.configFile."agent-sandbox/registry.json".source = registry;
+        xdg.configFile."agent-sandbox/profile.json".source = profile;
 
-        xdg.configFile = {
-          "agent-sandbox/registry.json".source = registry;
-          ${partXdgPath "base"}.source = basePart;
-        }
-        // lib.mapAttrs' (
-          name: module:
-          lib.nameValuePair (partXdgPath (moduleXdgName name)) { source = modulePart name module; }
-        ) cfg.modules;
+        home.file = lib.optionalAttrs cfg.plugin.enable {
+          ".claude/skills/agent-sandbox".source = cfg.pluginPackage;
+        };
 
-        home.file =
-          lib.optionalAttrs cfg.plugin.enable {
-            ".claude/skills/agent-sandbox".source = cfg.pluginPackage;
-          }
-          // lib.optionalAttrs cfg.baseline.install {
-            ".claude/settings.json".source = pkgs.writeText "claude-settings-baseline.json" (
-              builtins.toJSON monotoneBaseline
-            );
-          };
+        # The owned credential copies, before any session starts, and the
+        # one walk that takes per-checkout sandbox files out of checkouts.
+        home.activation.agentSandbox =
+          let
+            cli = lib.escapeShellArgs [
+              (lib.getExe' pkgs.coreutils "env")
+              "XDG_CONFIG_HOME=${config.xdg.configHome}"
+              "XDG_STATE_HOME=${config.xdg.stateHome}"
+              "XDG_CACHE_HOME=${config.xdg.cacheHome}"
+              (lib.getExe cfg.package)
+            ];
+          in
+          lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+            run mkdir -p ${lib.escapeShellArg "${cacheDir}/jobs"}
+            run ${cli} provision
+            run ${cli} migrate --once ${lib.escapeShellArgs cfg.migrateDirectories}
+          '';
       }
-      # Set only where the claude-code module is imported, whose direnv hook
-      # reads it.
+      # Set only where the claude-code module is imported: its direnv hook
+      # reads the wrapper directory, its settings merge applies the
+      # profile to ~/.claude/settings.json, and its permission rules keep
+      # its file tools off the guarded paths.
       (lib.optionalAttrs (options.ch-ai-workbench ? claude-code) {
-        ch-ai-workbench.claude-code.direnvPathFirst = [ "${wrapperDir}/bin" ];
+        ch-ai-workbench.claude-code = {
+          direnvPathFirst = [ "${wrapperDir}/bin" ];
+          settingsFiles = [ profile ];
+          permissions.deny = guardRules;
+        };
       })
     ]
   );

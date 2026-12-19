@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fixtures import BASE, WORK, WORK_FRAGMENT, write_registry
 
-from agent_sandbox.compose import DEVICES_ENV_VAR, SOCKETS_ENV_VAR, compose
+from agent_sandbox.compose import DEVICES_ENV_VAR, SOCKETS_ENV_VAR, compose, profile
 from agent_sandbox.files import ToolError, read_json
 
 
@@ -23,8 +23,8 @@ class ComposeTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.config = Path(self._tmp.name)
 
-    def compose(self, modules, chosen, base_modules=()):
-        write_registry(self.config, modules, base_modules=base_modules)
+    def compose(self, modules, chosen):
+        write_registry(self.config, modules)
         return compose(read_json(self.config / "registry.json"), chosen)
 
     def test_single_module(self):
@@ -100,7 +100,7 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(fs, {"allowRead": ["/etc/work"], "allowWrite": ["/home/u/.cache/nix"]})
         self.assertEqual(fragment["sandbox"]["network"]["allowUnixSockets"], ["/nix/var/nix/daemon-socket/socket", "/run/nscd/socket", "/run/systemd/userdb/io.systemd.Multiplexer"])
 
-    def test_requires_and_base_modules_are_resolved(self):
+    def test_requires_are_resolved(self):
         fragment = self.compose(
             {
                 "git": part("git", allowedDomains=["github.com"]),
@@ -108,12 +108,27 @@ class ComposeTest(unittest.TestCase):
                 "claude": part("claude", allowedDomains=["*.anthropic.com"]),
             },
             ["gh"],
-            base_modules=["claude"],
         )
-        self.assertEqual(
-            sorted(fragment["sandbox"]["network"]["allowedDomains"]),
-            ["*.anthropic.com", "github.com"],
+        self.assertEqual(fragment["sandbox"]["network"]["allowedDomains"], ["github.com"])
+
+    def test_profile_composes_the_profile_modules_with_scratch_and_guards(self):
+        write_registry(
+            self.config,
+            {"work": WORK, "agent": part("agent", allowedDomains=["api.example"])},
+            extra={
+                "agents": {"coder": {"modules": ["agent"]}},
+                "jobScratch": "/home/u/.cache/agent-sandbox/jobs",
+                "guards": ["/home/u/.claude/settings.json", "/home/u/.local/state/agent-sandbox"],
+            },
         )
+        fragment = profile(read_json(self.config / "registry.json"))
+        self.assertNotIn("network", fragment["sandbox"])
+        self.assertEqual(fragment["sandbox"]["filesystem"], {
+            "allowRead": ["/etc/work"],
+            "allowWrite": ["/home/u/.cache/agent-sandbox/jobs"],
+            "denyWrite": ["/home/u/.claude/settings.json", "/home/u/.local/state/agent-sandbox"],
+        })
+        self.assertEqual(fragment["env"], WORK_FRAGMENT["env"])
 
     def test_requires_cycle_terminates(self):
         fragment = self.compose(
