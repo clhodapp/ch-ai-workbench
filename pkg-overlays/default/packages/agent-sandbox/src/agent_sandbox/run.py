@@ -17,7 +17,11 @@ API hosts). What differs from the Claude Code fragment:
 - srt reads its rules from a settings file rather than from
   ``.claude/settings.local.json``. The file is written for each run under
   ``$XDG_RUNTIME_DIR/agent-sandbox``, where nothing in the sandbox can
-  write.
+  write. The registry's ``srt`` is ``agent-sandbox-srt``, which reads the
+  file and runs the agent through sandbox-runtime's library, taking the
+  CLI's arguments. It turns a bare ``*`` among the allowed domains, which
+  the srt CLI refuses, into a rule that allows every host the denied
+  domains do not name.
 - srt grants no write access that is not listed, so the checkout root and
   a per-run scratch directory (the agent's ``TMPDIR``) are added to
   ``allowWrite``. The registry's

@@ -736,6 +736,33 @@ let
   partAbsPath = name: "${config.xdg.configHome}/${partXdgPath name}";
   moduleXdgName = name: "module-${name}";
 
+  # What `agent-sandbox run` starts in place of the srt CLI: the same
+  # sandbox through sandbox-runtime's library, which can also honor a
+  # bare "*" among the allowed domains (see srt-launch.mjs). bubblewrap,
+  # socat and ripgrep are the programs the library runs from PATH, as
+  # the srt CLI's wrapper provides them.
+  srtLauncher =
+    pkgs.runCommand "agent-sandbox-srt"
+      {
+        nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+        meta.mainProgram = "agent-sandbox-srt";
+      }
+      ''
+        makeWrapper ${lib.getExe pkgs.nodejs} "$out/bin/agent-sandbox-srt" \
+          --add-flag ${
+            pkgs.replaceVars ./srt-launch.mjs {
+              sandboxRuntime = "${cfg.runtime.sandboxRuntimePackage}/lib/node_modules/@anthropic-ai/sandbox-runtime";
+            }
+          } \
+          --prefix PATH : ${
+            lib.makeBinPath [
+              pkgs.bubblewrap
+              pkgs.socat
+              pkgs.ripgrep
+            ]
+          }
+      '';
+
   registry = pkgs.writeText "agent-sandbox-registry.json" (
     builtins.toJSON {
       base = partAbsPath "base";
@@ -752,11 +779,7 @@ let
       # and the paths the baseline write-guards, which a whole agent
       # could otherwise write.
       inherit (cfg) agents;
-      srt =
-        if cfg.runtime.sandboxRuntimePackage == null then
-          null
-        else
-          lib.getExe' cfg.runtime.sandboxRuntimePackage "srt";
+      srt = if cfg.runtime.sandboxRuntimePackage == null then null else lib.getExe srtLauncher;
       guards = monotoneBaseline.sandbox.filesystem.denyWrite;
       # The Emacs MCP bridge `agent-sandbox run` serves to an agent inside
       # the sandbox, from outside it.
@@ -1120,7 +1143,7 @@ in
         default = null;
         example = lib.literalExpression "llm-agents.packages.\${system}.sandbox-runtime";
         description = ''
-          Anthropic's sandbox-runtime, whose `srt` runs a whole agent
+          Anthropic's sandbox-runtime, whose library runs a whole agent
           under the composed rules (`agent-sandbox run`). Needed when
           `agents` declares an agent with backend `srt`.
         '';

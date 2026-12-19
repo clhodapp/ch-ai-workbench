@@ -73,13 +73,29 @@
       # nix. The check composes parts, not a live sandbox.
       sandboxModules = {
         enable = true;
-        # An srt that records how `agent-sandbox run` called it: its
-        # arguments, its settings file, and one variable of the
-        # agent's environment.
-        runtime.sandboxRuntimePackage = pkgs.writeShellScriptBin "srt" ''
-          printf '%s\n' "$@" > "$SRT_PROBE/args"
-          cp "$2" "$SRT_PROBE/settings.json"
-          printf '%s\n' "$PROBE_AGENT" > "$SRT_PROBE/env"
+        # A sandbox-runtime library that records what the launcher of
+        # `agent-sandbox run` gave it: the config, whether it passed an
+        # ask callback, the command, and one variable of the agent's
+        # environment. The command it hands back to run is `true`.
+        runtime.sandboxRuntimePackage = pkgs.writeTextDir "lib/node_modules/@anthropic-ai/sandbox-runtime/dist/index.js" ''
+          import { writeFileSync } from "node:fs";
+          const probe = (name, text) => writeFileSync(`''${process.env.SRT_PROBE}/''${name}`, text);
+          export const SandboxRuntimeConfigSchema = {
+            safeParse: (data) => ({ success: true, data }),
+          };
+          export const SandboxManager = {
+            async initialize(config, ask) {
+              probe("settings.json", JSON.stringify(config));
+              probe("ask", ask && (await ask({ host: "example.org", port: 443 })) === true ? "allow" : "none");
+            },
+            async wrapWithSandbox(command) {
+              probe("command", command);
+              probe("env", process.env.PROBE_AGENT ?? "");
+              return "true";
+            },
+            cleanupAfterCommand() {},
+            async reset() {},
+          };
         '';
         # An agent that runs whole inside the sandbox, adding the
         # searcher to the checkout's modules.
@@ -103,6 +119,7 @@
             allowUnixSockets = [ "/run/agent.sock" ];
           };
           nix.allowNix = true;
+          internet.allowedDomains = [ "*" ];
           forge.trustedExecutables = [ "greet" ];
           # Nodes the Nix build sandbox has: a glob, a symlink
           # (/dev/stdin resolves to /dev/null when stdin is
@@ -821,8 +838,9 @@
               export XDG_RUNTIME_DIR="$TMPDIR/run" SRT_PROBE="$TMPDIR/probe"
               mkdir -p "$SRT_PROBE"
               agent-sandbox run -C repo probe -- /bin/agent work < /dev/null
-              tail -n 3 "$SRT_PROBE/args" | tr '\n' ' ' | grep -qx -- '/bin/agent --inside work '
+              grep -q -- " '/bin/agent' '--inside' 'work'$" "$SRT_PROBE/command"
               test "$(cat "$SRT_PROBE/env")" = set
+              test "$(cat "$SRT_PROBE/ask")" = none
               srt_settings="$SRT_PROBE/settings.json"
               jq -e '.filesystem.denyRead == []' "$srt_settings"
               jq -e '.filesystem.allowWrite | index("/build/search-index")' "$srt_settings"
@@ -832,6 +850,15 @@
               jq -e '.network.allowUnixSockets == ["/run/agent.sock"]' "$srt_settings"
               jq -e '.bwrapPath | endswith("/bin/bwrap")' "$srt_settings"
               test "$(cd / && agent-sandbox run probe -- ${pkgs.coreutils}/bin/echo outside)" = outside
+
+              # sandbox-runtime refuses "*" among the allowed domains,
+              # so the launcher takes it out and allows every other
+              # host through the ask callback.
+              agent-sandbox add internet -C repo
+              agent-sandbox run -C repo probe -- /bin/agent work < /dev/null
+              jq -e '.network.allowedDomains == ["*.anthropic.com"]' "$srt_settings"
+              test "$(cat "$SRT_PROBE/ask")" = allow
+              agent-sandbox drop internet -C repo
 
               # What a module allows, read from the parts the
               # module builds, and a recorded refusal.
@@ -888,7 +915,7 @@
               } | CLAUDE_PROJECT_DIR="$PWD/repo" agent-sandbox mcp > mcp.jsonl
               jq -s -e 'map(.id) == [1, 2, 3, 4]' mcp.jsonl
               jq -s -e '.[1].result.content[0].text | fromjson | .modules | map({(.name): .status}) | add
-                == {agent: "enabled (base)", devices: "available", forge: "available", git: "available", github: "available", nix: "declined", search: "enabled"}' mcp.jsonl
+                == {agent: "enabled (base)", devices: "available", forge: "available", git: "available", github: "available", internet: "available", nix: "declined", search: "enabled"}' mcp.jsonl
               jq -s -e '.[2].result.content[0].text | test("declined nix .*no store here")' mcp.jsonl
               jq -s -e '.[3].result.content[0].text | fromjson | .allowWrite == ["/build/search-index"]' mcp.jsonl
 
