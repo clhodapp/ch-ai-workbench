@@ -385,11 +385,11 @@
         "pr-review": "pr-review"
       },
       "locked": {
-        "lastModified": 1797880663,
-        "narHash": "sha256-FO4Cw9MhywdejFo1MuiuWrscAa+G+6x4jD3o+4cX02I=",
+        "lastModified": 1797917649,
+        "narHash": "sha256-xaEu8cUvcMFpaXP3faJDlRLOoeHMYsMYwogFrjWfaaY=",
         "owner": "clhodapp",
         "repo": "ch-emacs-config",
-        "rev": "7315d611a99e067a46cfb5f7c7934eb02775b89f",
+        "rev": "5ffe48bc397ec2b5b0c49affaf54c16abf83db34",
         "type": "github"
       },
       "original": {
