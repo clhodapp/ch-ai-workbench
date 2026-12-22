@@ -237,11 +237,11 @@
         "nixpkgs-lib": "nixpkgs-lib_8"
       },
       "locked": {
-        "lastModified": 1797219856,
-        "narHash": "sha256-UmDvFnrgUcAUtjyBQEPcZEDXG7F3O6BDAWhil3fDJkI=",
+        "lastModified": 1797923463,
+        "narHash": "sha256-f7Bj8Ei5wdXJLVkjqNyhqPrW5D2eov1jKBW8224arnw=",
         "owner": "nix-caisson",
         "repo": "caisson",
-        "rev": "ce6ca5a6aa2c75da9d5ae31cf51b1e6a92c6c5ce",
+        "rev": "c2d637c6862104613c5ac564628932347a9398ff",
         "type": "github"
       },
       "original": {
@@ -385,11 +385,11 @@
         "pr-review": "pr-review"
       },
       "locked": {
-        "lastModified": 1797917649,
-        "narHash": "sha256-xaEu8cUvcMFpaXP3faJDlRLOoeHMYsMYwogFrjWfaaY=",
+        "lastModified": 1797923564,
+        "narHash": "sha256-3I49E/ec1mDmij6iTNw2vDaSWYmX1Xa9/VPqHKqrfd4=",
         "owner": "clhodapp",
         "repo": "ch-emacs-config",
-        "rev": "5ffe48bc397ec2b5b0c49affaf54c16abf83db34",
+        "rev": "bb05d24bd2784ae6aaa3697509e8815972e7a78f",
         "type": "github"
       },
       "original": {
