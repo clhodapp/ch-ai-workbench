@@ -86,16 +86,19 @@
           cargo-purifier = inputs.cargo-purifier;
         };
 
-        # The three trees, read from the layout: each entry under
+        # The registrations, read from the layout: each entry under
         # modules/<class>/ and configs/<integration>/ registers under its
         # directory name, each lib-overlays/<name>/ registers as a
-        # library overlay, and the default.nix of each describes what it
+        # library overlay, each pkg-overlays/<name>/ as a package
+        # overlay, and the default.nix of each describes what it
         # configures.
-        modules = lib: lib.caisson.mkModules ./modules;
-        configs = lib: lib.caisson.mkModules ./configs;
+        inherit (caisson.lib.caisson.defaultDirs ./.)
+          modules
+          configs
+          libOverlays
+          pkgOverlays
+          ;
         pkgSets = lib: lib.caisson.nixpkgs.mkConfigurations { };
-        libOverlays = lib: lib.caisson.mkLibOverlays ./lib-overlays;
-        pkgOverlays = lib: lib.caisson.mkPkgOverlays ./pkg-overlays;
       };
     in
     lib.caisson.flake-parts.mkTopConfiguration { };
