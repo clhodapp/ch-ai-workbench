@@ -48,8 +48,8 @@ in
     # The nemacs module `gptel-choices` reads `backend` and `model` from
     # this configuration.
     caisson.forChildren.extraDefaultModuleImports.nemacs = _lib: [
-      closure-lib.caisson.libManifest.modules.nemacs.gptel
-      closure-lib.caisson.libManifest.modules.nemacs.gptel-choices
+      closure-lib.caisson.modules.nemacs.gptel
+      closure-lib.caisson.modules.nemacs.gptel-choices
     ];
   };
 }

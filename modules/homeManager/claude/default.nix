@@ -94,7 +94,7 @@ in
     ];
 
     caisson.forChildren.extraDefaultModuleImports.nemacs = _lib: [
-      closure-lib.caisson.libManifest.modules.nemacs.claude
+      closure-lib.caisson.modules.nemacs.claude
     ];
 
     home.packages = lib.optional (editorEntry != null) mcpStdioBridge;

@@ -360,7 +360,7 @@ in
           }
         ) cfg.bundleInits;
         caisson.forChildren.extraDefaultModuleImports.nemacs = _lib: [
-          closure-lib.caisson.libManifest.modules.nemacs.emacs-integration
+          closure-lib.caisson.modules.nemacs.emacs-integration
         ];
       })
       (lib.optionalAttrs (options.ch-ai-workbench ? codex) {
