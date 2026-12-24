@@ -57,6 +57,7 @@
       # checks drive with synthetic payloads: each takes `pkgs` (and
       # what its script calls) and returns the hook as a package.
       mkClaudeDirenvHook = import ./hooks/claude-direnv-hook.nix;
+      mkClaudeLeakGuard = import ./hooks/claude-leak-guard.nix;
       mkClaudePrOriginHook = import ./hooks/claude-pr-origin-hook.nix;
       mkClaudePushPrCheckHook = import ./hooks/claude-push-pr-check-hook.nix;
       mkClaudeRedactHook = import ./hooks/claude-redact-hook.nix;
