@@ -23,7 +23,8 @@ POLICY = os.path.join(WORK, "policy.json")
 with open(POLICY, "w") as handle:
     json.dump({
         "account": "alice",
-        "repoNames": ["alice-app", "alice-lib", "alice-secret", "alice-secret-tool", "alice-workspace"],
+        "repoNames": ["alice-app", "alice-lib", "alice-secret", "alice-secret-tool", "alice-workspace",
+                      "notes-tool"],
         "terms": {
             "hostname": ["alice-desktop-1"],
             "home path": ["/home/alice"],
@@ -174,6 +175,14 @@ expect_deny("that entry covers only its repository",
 
 commit(org, "Mention alice, alice-desktop-10 and xalice-lib")
 expect_allow("whole words only, and the bare account name passes", "git push", org)
+reset(org)
+
+commit(org, "Add a record", {"record.json": '{"usage": "run it\\notes-tool.txt"}'})
+expect_allow("a term whose first letter ends an escape sequence", "git push", org)
+reset(org)
+
+commit(org, "Add a record", {"record.json": '{"usage": "run notes-tool"}'})
+expect_deny("the same term as a word", "git push", org, '"notes-tool" (repository name)')
 reset(org)
 
 commit(org, "Reach the VM at alice-desktop-1-vm.local")

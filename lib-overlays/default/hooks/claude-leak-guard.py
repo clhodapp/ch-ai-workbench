@@ -28,7 +28,7 @@ The rules, for a target repository OWNER/REPO:
   - the `terms` are banned everywhere but the exempt repositories.
 
 Matching is whole-word and case-insensitive: a term starts after a
-character that is not a letter, digit, `_` or `-`, and ends before one
+character that is not a letter, digit, `_`, `-` or backslash, and ends before one
 that is not a letter, digit or `_` (see Matcher).
 
 Subcommands:
@@ -109,6 +109,8 @@ class Matcher:
     category). A term may run on into a hyphenated word
     ("laptop-1" matches in "laptop-1-vm") but not into a letter, digit
     or underscore ("laptop-1" does not match in "laptop-10"). A term
+    right after a backslash does not match, since its first letter may
+    end an escape ("notes" in the JSON string "a\\notes"). A term
     whose category is None is allowed: it is matched, so that a banned
     term it starts with does not match inside it, and then skipped."""
 
@@ -120,7 +122,7 @@ class Matcher:
                 re.escape(str(t)) for t in sorted(categories, key=len, reverse=True)
             )
             self.regex = re.compile(
-                rf"(?<![{WORD}])(?:{alternation})(?![A-Za-z0-9_])", re.IGNORECASE
+                rf"(?<![\\{WORD}])(?:{alternation})(?![A-Za-z0-9_])", re.IGNORECASE
             )
 
     def find(self, text):
