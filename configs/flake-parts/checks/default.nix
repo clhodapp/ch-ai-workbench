@@ -425,6 +425,15 @@
             enable = true;
             acpPackage = pkgs.writeShellScriptBin "claude-agent-acp" "exit 1";
             settings.env.WORKBENCH_CHECK = "1";
+            # Builds the leak guard against a policy and adds its
+            # pre-push hook to the git configuration.
+            leakGuard = {
+              enable = true;
+              account = "tester";
+              repoNames = [ "tester-config" ];
+              terms.hostname = [ "tester-laptop-1" ];
+              exemptRepos = [ "tester/tester-config" ];
+            };
           };
           ch-ai-workbench.agent-sandbox = sandboxModules;
           ch-ai-workbench.codex = {
@@ -2383,6 +2392,46 @@
               touch $out
             '';
 
+        # The leak guard against made-up names: pushes and gh writes
+        # that name a repository of the account, a hostname, a home path
+        # or a personal email are denied with the term and where it is;
+        # clean ones, exempt targets, flake.lock dependencies and local
+        # remotes pass; the pre-push hook fails on a leak. Then the
+        # wrapper the module registers, with the policy baked in, denies
+        # and passes the same way.
+        claude-leak-guard =
+          let
+            guard = workbench.mkClaudeLeakGuard {
+              inherit pkgs;
+              policy = pkgs.writeText "policy.json" (
+                builtins.toJSON {
+                  account = "alice";
+                  repoNames = [ "alice-secret-tool" ];
+                  terms.hostname = [ "alice-desktop-1" ];
+                }
+              );
+            };
+          in
+          pkgs.runCommand "claude-leak-guard"
+            {
+              nativeBuildInputs = [
+                pkgs.python3
+                pkgs.git
+                pkgs.jq
+              ];
+            }
+            ''
+              export HOME=$TMPDIR
+              python3 ${self}/tests/hooks/test_claude_leak_guard.py ${guard}
+              hook=${guard}/bin/claude-leak-guard-hook
+              call() { jq -cn --arg c "$1" '{session_id: "s", cwd: "/", tool_name: "Bash", tool_input: {command: $c}}'; }
+              res=$(call "gh pr create -R some-org/tool --title x --body 'on alice-desktop-1'" | "$hook")
+              [ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$res")" = deny ]
+              [ -z "$(call "gh pr create -R some-org/tool --title x --body ok" | "$hook")" ]
+              [ -z "$(call 'ls -la' | "$hook")" ]
+              touch $out
+            '';
+
         codex-sandboxed-command-consent =
           pkgs.runCommand "codex-sandboxed-command-consent" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''
@@ -2497,6 +2546,7 @@
           mcp-tools-ert = check "build" "the MCP agent tools register and run against the full init";
           collab-comments-ert = check "build" "the collab-comments integration passes its ERT tests against the full init";
           claude-push-pr-check-hook = check "build" "the push PR-state hook denies a push once, lets the identical re-issue through and stays silent on everything else";
+          claude-leak-guard = check "build" "the leak guard denies a push or a gh write that names a repository of the account outside its flake.lock dependencies, a hostname, a home path or a personal email, says where, and lets clean, exempt and local ones through";
           claude-tic-check-table = check "build" "each regex table entry with an ignore pattern fires on its positive sentences and stays silent on what its ignore pattern removes";
           claude-tic-check-judge = check "build" "the tic-check hooks route each write to the judge dimensions it calls for and report the scores as context";
           claude-direnv-hook = check "build" "the direnv hook loads, reloads and unloads the environment of a session as it changes directory and its .envrc changes, and keeps PATH clear of its tools";

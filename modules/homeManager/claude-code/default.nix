@@ -251,6 +251,24 @@ let
   # (script: claude-push-pr-check-hook.sh).
   claudePushPrCheckHook = workbench.mkClaudePushPrCheckHook { inherit pkgs; };
 
+  # The leak guard (leakGuard; script: claude-leak-guard.py), built
+  # against the policy rendered from its options.
+  leakGuardPolicy = pkgs.writeText "claude-leak-guard-policy.json" (
+    builtins.toJSON {
+      inherit (cfg.leakGuard)
+        account
+        terms
+        exemptRepos
+        allowedIdentities
+        ;
+      repoNames = lib.subtractLists cfg.leakGuard.ignoreRepoNames cfg.leakGuard.repoNames;
+    }
+  );
+  claudeLeakGuard = workbench.mkClaudeLeakGuard {
+    inherit pkgs;
+    policy = leakGuardPolicy;
+  };
+
   # PostToolUse hook on Bash: a command that creates a pull request
   # (gh pr create, gh-stack) has each pull request link in its output
   # recorded with the session that ran it, in
@@ -615,6 +633,94 @@ in
         direnv for the session's directory to CLAUDE_ENV_FILE, so Bash
         commands see what a shell in that directory would see.
       '';
+    };
+
+    leakGuard = {
+      enable = lib.mkEnableOption ''
+        the leak guard: hooks.leak-guard, a PreToolUse hook on Bash, and
+        a git pre-push hook (`prePush`) that refuse to publish the names
+        this option set declares private. A push is checked commit by
+        commit (message, author, committer, the lines each diff adds); a
+        gh call that writes a pull request, issue, comment, release or
+        API body is checked in its title and body, also inside a shell
+        script the command runs. The rules, for a target repository:
+        an entry of `exemptRepos` is not checked; a repository of
+        `account` may name itself and the repositories of `account`
+        among the nodes of its flake.lock files (direct and transitive,
+        root and nested flakes, at the commit being pushed), never the
+        others; any other repository names none of them; `terms` are
+        banned everywhere else. Matching is whole-word and
+        case-insensitive. The profile also gets `claude-leak-guard`,
+        whose scan-git and scan-text subcommands audit a repository or
+        a text against the same policy
+      '';
+
+      account = lib.mkOption {
+        type = lib.types.str;
+        example = "alice";
+        description = "The GitHub account whose repository names `repoNames` lists.";
+      };
+
+      repoNames = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = lib.literalExpression "lib.importJSON ./leak-guard-repo-names.json";
+        description = ''
+          The repository names of `account`. `claude-leak-guard
+          refresh-repo-names --account <account> --out <file>` writes
+          them, forks left out, from `gh repo list`; keep that file in
+          a private repository and import it here. The refresh needs the
+          network, so it is a command to run, not a build step.
+        '';
+      };
+
+      ignoreRepoNames = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "notes" ];
+        description = "Names in `repoNames` that are ordinary words, left out of the match.";
+      };
+
+      terms = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+        default = { };
+        example = {
+          hostname = [ "alice-laptop-1" ];
+          "home path" = [ "/home/alice" ];
+          "email address" = [ "alice@example.org" ];
+        };
+        description = "Words banned outside `exemptRepos`, by category; the category names the finding.";
+      };
+
+      exemptRepos = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "alice/alice-workspace" ];
+        description = "OWNER/REPO entries that stay private and may name everything above.";
+      };
+
+      allowedIdentities = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [
+          "Alice Example"
+          "alice@example.org"
+        ];
+        description = "Names and email addresses allowed in the author and committer lines of a commit.";
+      };
+
+      prePush = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Whether to add the git pre-push hook, as the config-defined hook
+          `hook.claude-leak-guard` (git 2.54 or later) in
+          programs.git.settings, which runs beside the hooks in a
+          repository's .git/hooks. It sees every push, including one
+          inside a script the PreToolUse hook only reads. Takes effect
+          where programs.git is enabled.
+        '';
+      };
     };
 
     direnvPathFirst = lib.mkOption {
@@ -1515,6 +1621,13 @@ in
         command = "claude-push-pr-check-hook";
         package = claudePushPrCheckHook;
       };
+      leak-guard = {
+        inherit (cfg.leakGuard) enable;
+        event = "PreToolUse";
+        matcher = "Bash";
+        command = "claude-leak-guard-hook";
+        package = claudeLeakGuard;
+      };
       pr-origin = {
         event = "PostToolUse";
         matcher = "Bash";
@@ -1597,6 +1710,15 @@ in
     # this list to $XDG_CONFIG_HOME/git/ignore, which git reads as the
     # default global excludes file. Only takes effect where
     # programs.git is enabled; this module does not enable it.
+    # The pre-push half of the leak guard, a config-defined hook, so a
+    # repository keeps the hook in its .git/hooks/pre-push.
+    programs.git.settings.hook.claude-leak-guard =
+      lib.mkIf (cfg.leakGuard.enable && cfg.leakGuard.prePush)
+        {
+          event = "pre-push";
+          command = "${claudeLeakGuard}/bin/claude-leak-guard-pre-push";
+        };
+
     programs.git.ignores = [
       "**/.claude/worktrees/"
       "**/.claude/checkpoints/"
