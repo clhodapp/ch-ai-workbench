@@ -66,6 +66,11 @@ class Policy:
         self.exempt = {r.lower() for r in data.get("exemptRepos", [])}
         self.allowed_identities = [i for i in data.get("allowedIdentities", []) if i]
 
+    def without_identities(self, text):
+        for allowed in self.allowed_identities:
+            text = re.sub(re.escape(allowed), " ", text, flags=re.IGNORECASE)
+        return text
+
     def is_exempt(self, target):
         return target is not None and target.lower() in self.exempt
 
@@ -272,9 +277,7 @@ def scan_commits(policy, matcher, git_dir, revs, excludes, findings):
         sha, author, committer, message = (record.lstrip("\n").split("\x1f", 3) + ["", "", ""])[:4]
         short = sha[:12]
         for role, ident in (("author", author), ("committer", committer)):
-            for allowed in policy.allowed_identities:
-                ident = re.sub(re.escape(allowed), " ", ident, flags=re.IGNORECASE)
-            findings.scan(matcher, ident, f"commit {short} {role}")
+            findings.scan(matcher, policy.without_identities(ident), f"commit {short} {role}")
         findings.scan(matcher, message, f"commit {short} message")
     if count == 0 or matcher.regex is None:
         return count
@@ -297,13 +300,20 @@ def scan_commits(policy, matcher, git_dir, revs, excludes, findings):
             if line.startswith("+++ b/"):
                 path = line[6:].rstrip("\n")
         elif line.startswith("+"):
-            for term, category in matcher.find(line[1:]):
+            added = line[1:]
+            if AUTHOR_HEADER.match(added):
+                added = policy.without_identities(added)
+            for term, category in matcher.find(added):
                 findings.add(term, category, f"commit {short} file {path}")
     diff.wait()
     return count
 
 
 ZERO = re.compile(r"^0+$")
+# An author, maintainer or copyright header line of a source file (an
+# Emacs package header, a license notice), where the allowed identities
+# may appear.
+AUTHOR_HEADER = re.compile(r"^\W*(?:Author|Authors|Maintainer|Copyright)\b", re.IGNORECASE)
 
 
 def check_push(policy, git_dir, remote, url, updates, findings, ls_remote=False):

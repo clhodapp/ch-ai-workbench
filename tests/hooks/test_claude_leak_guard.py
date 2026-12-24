@@ -176,6 +176,15 @@ commit(org, "Fix a typo")
 expect_allow("the allowed author identity passes", "git push", org)
 reset(org)
 
+commit(org, "Add a package", {"pkg.el": ";; Author: Alice Example <alice@example.org>"})
+expect_allow("the allowed identity in an author header of a file", "git push", org)
+reset(org)
+
+commit(org, "Add a contact", {"doc.md": "Write to alice@example.org."})
+expect_deny("the same email elsewhere in a file", "git push", org,
+            '"alice@example.org" (email address)')
+reset(org)
+
 commit(app, "Bump alice-lib", {"doc.md": "Uses alice-lib."})
 expect_allow("a repository names its flake.lock dependency and itself (alice-app)", "git push", app)
 reset(app)
