@@ -5,11 +5,14 @@ calls against throwaway repositories.
 usage: test_claude_leak_guard.py <package>   (the claude-leak-guard package)
 
 The policy names a made-up account, alice, whose repositories are
-alice-app, alice-lib, alice-secret-tool and alice-workspace; the last
-is exempt. Remotes point at github.com URLs; nothing is fetched, since
-each checkout has the remote-tracking refs of what "the remote" holds.
+alice-app, alice-lib, alice-secret, alice-secret-tool, alice-workspace,
+notes-tool and secret-tool; alice-workspace is exempt. Remotes point
+at github.com URLs; nothing is fetched, since each checkout has the
+remote-tracking refs of what "the remote" holds.
 """
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -24,7 +27,7 @@ with open(POLICY, "w") as handle:
     json.dump({
         "account": "alice",
         "repoNames": ["alice-app", "alice-lib", "alice-secret", "alice-secret-tool", "alice-workspace",
-                      "notes-tool"],
+                      "notes-tool", "secret-tool"],
         "terms": {
             "hostname": ["alice-desktop-1"],
             "home path": ["/home/alice"],
@@ -190,6 +193,21 @@ expect_deny("a hostname running on into a longer hyphenated name", "git push", o
             '"alice-desktop-1" (hostname)')
 reset(org)
 
+commit(org, "Build alice-desktop-1-alice-desktop-1-toplevel")
+expect_deny("a hostname repeated in one hyphenated name", "git push", org,
+            '"alice-desktop-1" (hostname)')
+reset(org)
+
+commit(org, "Deploy colmenaHive-alice-desktop-1-alice-desktop-1")
+expect_deny("a hostname right after a hyphen", "git push", org, '"alice-desktop-1" (hostname)')
+reset(org)
+
+commit(org, "Mention x-alice-desktop-10, xalice-desktop-1, x_alice-desktop-1, alice-desktop-1x,"
+       " x-xalice-lib and alice-lib_x")
+expect_allow("a term run into a letter, digit or underscore still passes, after a hyphen too",
+             "git push", org)
+reset(org)
+
 commit(org, "Fix a typo", env={"GIT_AUTHOR_EMAIL": "alice.private@example.net"})
 expect_deny("personal email in the author line", "git push", org, "author")
 reset(org)
@@ -230,6 +248,16 @@ reset(app)
 commit(app2, "Test against alice-secret-tool")
 expect_allow("a nested flake.lock counts as a dependency, and a banned name it starts with"
              " (alice-secret) does not match inside it", "git push origin main", app2)
+reset(app2)
+
+commit(app2, "Test against x-alice-secret-tool")
+expect_allow("an allowed name after a hyphen, and a banned name it ends with (secret-tool)"
+             " does not match inside it", "git push origin main", app2)
+reset(app2)
+
+commit(app2, "Test against x-secret-tool")
+expect_deny("the banned name that ends it on its own, after a hyphen", "git push origin main", app2,
+            '"secret-tool" (repository name)')
 reset(app2)
 
 commit(app2, "Test against alice-secret")
@@ -311,6 +339,25 @@ if result.returncode != 0:
     FAILURES.append(f"pre-push clean: exit {result.returncode} {result.stderr}")
 else:
     print("ok allow pre-push clean")
+
+# --- the matcher, every occurrence (the hook reports a term once per place)
+loader = importlib.machinery.SourceFileLoader("claude_leak_guard",
+                                              os.path.join(PACKAGE, "bin", "claude-leak-guard"))
+guard = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(guard)
+with open(POLICY) as handle:
+    matcher = guard.Policy(json.load(handle)).matcher("some-org/tool")
+for text, want in [
+    ("alice-desktop-1-alice-desktop-1-toplevel", ["alice-desktop-1", "alice-desktop-1"]),
+    ("colmenaHive-alice-desktop-1-alice-desktop-1", ["alice-desktop-1", "alice-desktop-1"]),
+    ("x-alice-desktop-10 xalice-desktop-1 x_alice-desktop-1 alice-desktop-1x x-xalice-lib", []),
+    ("run it\\notes-tool", []),
+]:
+    got = [term for term, _ in matcher.find(text)]
+    if got != want:
+        FAILURES.append(f"matcher on {text!r}: {got}, expected {want}")
+    else:
+        print(f"ok match {text!r} -> {got}")
 
 # --- malformed input
 result = subprocess.run([HOOK, "--policy", POLICY, "hook"], input="not json",

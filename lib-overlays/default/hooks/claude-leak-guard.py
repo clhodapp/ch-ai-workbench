@@ -28,8 +28,8 @@ The rules, for a target repository OWNER/REPO:
   - the `terms` are banned everywhere but the exempt repositories.
 
 Matching is whole-word and case-insensitive: a term starts after a
-character that is not a letter, digit, `_`, `-` or backslash, and ends before one
-that is not a letter, digit or `_` (see Matcher).
+character that is not a letter, digit, `_` or backslash, and ends before
+one that is not a letter, digit or `_` (see Matcher).
 
 Subcommands:
 
@@ -55,7 +55,6 @@ import shlex
 import subprocess
 import sys
 
-WORD = "A-Za-z0-9_-"
 MAX_FINDINGS = 20
 MAX_SCRIPT_BYTES = 1 << 20
 
@@ -106,13 +105,17 @@ class Policy:
 
 class Matcher:
     """Whole-word, case-insensitive matching of `categories` (term ->
-    category). A term may run on into a hyphenated word
-    ("laptop-1" matches in "laptop-1-vm") but not into a letter, digit
-    or underscore ("laptop-1" does not match in "laptop-10"). A term
-    right after a backslash does not match, since its first letter may
-    end an escape ("notes" in the JSON string "a\\notes"). A term
-    whose category is None is allowed: it is matched, so that a banned
-    term it starts with does not match inside it, and then skipped."""
+    category). A hyphen bounds a term on either side, so a term
+    matches as a whole part of a hyphenated name ("laptop-1" matches
+    in "laptop-1-vm", "my-laptop-1" and "laptop-1-laptop-1-vm"). A
+    letter, digit or underscore does not bound a term ("laptop-1" does
+    not match in "laptop-10" or "xlaptop-1"). A term right after a
+    backslash does not match, since its first letter may end an escape
+    ("notes" in the JSON string "a\\notes"). A term whose category is
+    None is allowed: it is matched, so that a banned term at its start
+    or end does not match inside it, and then skipped. Matches do not
+    overlap and the earliest start wins, so an allowed term takes its
+    whole span before a banned term that ends it can match."""
 
     def __init__(self, categories):
         self.categories = categories
@@ -122,7 +125,7 @@ class Matcher:
                 re.escape(str(t)) for t in sorted(categories, key=len, reverse=True)
             )
             self.regex = re.compile(
-                rf"(?<![\\{WORD}])(?:{alternation})(?![A-Za-z0-9_])", re.IGNORECASE
+                rf"(?<![\\A-Za-z0-9_])(?:{alternation})(?![A-Za-z0-9_])", re.IGNORECASE
             )
 
     def find(self, text):
