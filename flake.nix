@@ -76,14 +76,16 @@
         name = "ch-ai-workbench";
         systems = [ "x86_64-linux" ];
 
-        projects = {
-          inherit caisson;
-          ch-emacs-config = inputs.ch-emacs-config;
-          nemacs = inputs.nemacs;
-          ch-zsh-config = inputs.ch-zsh-config;
-          merman-nix = inputs.merman-nix;
-          ch-microvm = inputs.ch-microvm;
-          cargo-purifier = inputs.cargo-purifier;
+        projects = dependencies: {
+          inherit (dependencies)
+            caisson
+            ch-emacs-config
+            nemacs
+            ch-zsh-config
+            merman-nix
+            ch-microvm
+            cargo-purifier
+            ;
         };
 
         # The registrations, read from the layout: each entry under
