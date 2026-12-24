@@ -139,11 +139,16 @@ let
   # The global git config of a module with githubKeyring, which the
   # module names in GIT_CONFIG_GLOBAL. It includes the user's global git
   # config and makes gh the credential helper for github.com, so git over
-  # HTTPS authenticates with the token the broker gives gh.
+  # HTTPS authenticates with the token the broker gives gh. The sandbox
+  # hides the user's SSH key, so the url rewrites send fetches and pushes
+  # for SSH remote URLs on github.com over HTTPS.
   githubGitConfig = pkgs.writeTextDir "share/agent-sandbox/github-gitconfig" ''
     [include]
     	path = ${config.home.homeDirectory}/.gitconfig
     	path = ${config.xdg.configHome}/git/config
+    [url "https://github.com/"]
+    	insteadOf = git@github.com:
+    	insteadOf = ssh://git@github.com/
     [credential "https://github.com"]
     	helper =
     	helper = !gh auth git-credential
@@ -1037,7 +1042,9 @@ let
           The module also sets GIT_CONFIG_GLOBAL to a git config that
           includes the user's global git config and names gh as the
           credential helper for github.com, so git over HTTPS uses the
-          same token. No token is written to the profile or native policy
+          same token. That config rewrites SSH remote URLs on github.com
+          (git@github.com: and ssh://git@github.com/) to HTTPS, because
+          the sandbox hides the SSH key. No token is written to the profile or native policy
           JSON, and the module does not grant the session D-Bus socket.
         '';
       };

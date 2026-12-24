@@ -727,7 +727,11 @@ A GitHub module can set `githubKeyring = true`. The home-manager module
 then installs a `gh` wrapper in the profile, and the module's env sets
 `AGENT_SANDBOX_GITHUB_KEYRING=1` and `GIT_CONFIG_GLOBAL` to a git config
 that includes the user's global git config and names gh as the
-credential helper for github.com. Where the variable is set, the
+credential helper for github.com. That config also rewrites the SSH
+remote URLs `git@github.com:` and `ssh://git@github.com/` to
+`https://github.com/`, because the sandbox hides the user's SSH key: a
+checkout whose remotes use SSH fetches and pushes over HTTPS with the
+brokered token. Where the variable is set, the
 wrapper obtains the active github.com credential through the
 trusted-executable broker and runs the real `gh` with `GH_TOKEN` in its
 environment. Everywhere else the wrapper runs the real `gh` unchanged.

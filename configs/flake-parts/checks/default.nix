@@ -1344,6 +1344,12 @@
                 | env PATH="$TMPDIR/fake-gh:$PATH" GIT_CONFIG_GLOBAL="$gitconfig" GIT_TERMINAL_PROMPT=0 \
                   git credential fill)
               grep -qx 'password=probe-token' <<<"$creds" || { echo "git did not ask gh: $creds"; exit 1; }
+              # The same config sends SSH remote URLs on github.com over
+              # HTTPS.
+              for sshUrl in git@github.com:owner/repo.git ssh://git@github.com/owner/repo.git; do
+                url=$(GIT_CONFIG_GLOBAL="$gitconfig" git ls-remote --get-url "$sshUrl")
+                [ "$url" = https://github.com/owner/repo.git ] || { echo "git kept $sshUrl as $url"; exit 1; }
+              done
 
               git worktree add -qb native-linked ../linked HEAD
               cp ${self}/tests/agent-sandbox/native-worktree-probe.py ../linked/native-worktree-probe.py
