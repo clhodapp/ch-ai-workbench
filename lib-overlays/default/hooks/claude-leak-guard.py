@@ -10,6 +10,8 @@ The policy (a JSON file the home-manager module renders) holds:
   exemptRepos       OWNER/REPO entries that may name all of it
   allowedIdentities names and email addresses allowed in the author and
                     committer of a commit
+  allowedNames      OWNER or OWNER/REPO -> repository names of `account`
+                    that the repositories it covers may name
 
 The rules, for a target repository OWNER/REPO:
 
@@ -20,6 +22,8 @@ The rules, for a target repository OWNER/REPO:
     the other repositories of the account;
   - any other repository, whether it belongs to an organization, a
     third party or is a fork, names none of the account's repositories;
+  - an `allowedNames` entry for the target's owner or for the target
+    adds the names it lists to what the target may name;
   - the `terms` are banned everywhere but the exempt repositories.
 
 Matching is whole-word and case-insensitive: a term starts after a
@@ -65,6 +69,9 @@ class Policy:
         self.terms = {k: sorted(set(v)) for k, v in data.get("terms", {}).items() if v}
         self.exempt = {r.lower() for r in data.get("exemptRepos", [])}
         self.allowed_identities = [i for i in data.get("allowedIdentities", []) if i]
+        self.allowed_names = {
+            k.lower(): {n.lower() for n in v} for k, v in data.get("allowedNames", {}).items()
+        }
 
     def without_identities(self, text):
         for allowed in self.allowed_identities:
@@ -82,6 +89,9 @@ class Policy:
         allowed = {d.lower() for d in deps}
         if self.owns(target):
             allowed.add(target.lower().split("/", 1)[1])
+        if target:
+            allowed |= self.allowed_names.get(target.lower().split("/")[0], set())
+            allowed |= self.allowed_names.get(target.lower(), set())
         categories = {}
         for category, words in self.terms.items():
             for word in words:

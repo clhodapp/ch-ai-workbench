@@ -260,6 +260,7 @@ let
         terms
         exemptRepos
         allowedIdentities
+        allowedNames
         ;
       repoNames = lib.subtractLists cfg.leakGuard.ignoreRepoNames cfg.leakGuard.repoNames;
     }
@@ -697,6 +698,20 @@ in
         default = [ ];
         example = [ "alice/alice-workspace" ];
         description = "OWNER/REPO entries that stay private and may name everything above.";
+      };
+
+      allowedNames = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+        default = { };
+        example = {
+          some-org = [ "alice-lib" ];
+          "some-org/docs" = [ "alice-app" ];
+        };
+        description = ''
+          Repository names of `account` that the repositories of an owner
+          (key OWNER) or one repository (key OWNER/REPO) may name, beyond
+          what the rules allow.
+        '';
       };
 
       allowedIdentities = lib.mkOption {

@@ -31,6 +31,7 @@ with open(POLICY, "w") as handle:
         },
         "exemptRepos": ["alice/alice-workspace"],
         "allowedIdentities": ["Alice Example", "alice@example.org"],
+        "allowedNames": {"Some-Org": ["alice-lib"], "other-org/docs": ["alice-app"]},
     }, handle)
 
 ENV = {
@@ -155,9 +156,20 @@ expect_deny("home path in an added line", "git push origin main", org, '"/home/a
 reset(org)
 
 commit(org, "Name a dependency", {"doc.md": "It builds on alice-lib."})
-expect_deny("an organization repository names no repository of the account", "git push", org,
-            '"alice-lib" (repository name)')
+expect_allow("an allowedNames entry for the owner (keys match in any case)", "git push", org)
 reset(org)
+
+commit(org, "Name another repository", {"doc.md": "It builds on alice-app."})
+expect_deny("an organization repository names no other repository of the account", "git push", org,
+            '"alice-app" (repository name)')
+reset(org)
+
+expect_deny("an organization without an allowedNames entry",
+            "gh pr create -R other-org/tool --title x --body 'Uses alice-lib'", org, '"alice-lib"')
+expect_allow("an allowedNames entry for one repository",
+             "gh pr create -R other-org/docs --title x --body 'Uses alice-app'", org)
+expect_deny("that entry covers only its repository",
+            "gh pr create -R other-org/tool --title x --body 'Uses alice-app'", org, '"alice-app"')
 
 commit(org, "Mention alice, alice-desktop-10 and xalice-lib")
 expect_allow("whole words only, and the bare account name passes", "git push", org)
