@@ -66,6 +66,10 @@ let
   };
 in
 {
+  # The core module of the class declares `caisson.forChildren`,
+  # which this module defines.
+  imports = [ closure-lib.caisson.modules.homeManager."caisson/core" ];
+
   options.ch-ai-workbench.claude = {
     enable = lib.mkEnableOption "the Claude Code side of the AI workbench in Emacs";
   };

@@ -249,6 +249,10 @@ let
   );
 in
 {
+  # The core module of the class declares `caisson.forChildren`,
+  # which this module defines.
+  imports = [ closure-lib.caisson.modules.homeManager."caisson/core" ];
+
   options.ch-ai-workbench.emacs-integration = {
     enable = lib.mkEnableOption "the Emacs integration for the coding agents of this layer";
 
