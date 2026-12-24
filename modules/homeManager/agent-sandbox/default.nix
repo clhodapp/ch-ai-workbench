@@ -1652,8 +1652,7 @@ in
               };
             };
           }
-          //
-          lib.optionalAttrs udevMonitorEnabled {
+          // lib.optionalAttrs udevMonitorEnabled {
             agent-sandbox-udev-monitor = {
               Unit.Description = "Issue only host NETLINK_KOBJECT_UEVENT sockets";
               Service = {

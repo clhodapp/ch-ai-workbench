@@ -36,7 +36,7 @@ in
 
   config = lib.mkIf cfg.enable {
     caisson.forChildren.extraDefaultModuleImports.nemacs = _lib: [
-      closure-lib.caisson.libManifest.modules.nemacs.emacs
+      closure-lib.caisson.modules.nemacs.emacs
     ];
   };
 }
