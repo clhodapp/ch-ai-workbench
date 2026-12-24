@@ -705,12 +705,13 @@ in
         default = { };
         example = {
           some-org = [ "alice-lib" ];
-          "some-org/docs" = [ "alice-app" ];
+          "alice/alice-machines" = [ "alice-laptop-1" ];
         };
         description = ''
-          Repository names of `account` that the repositories of an owner
-          (key OWNER) or one repository (key OWNER/REPO) may name, beyond
-          what the rules allow.
+          Repository names of `account` and words of `terms` that the
+          repositories of an owner (key OWNER) or one repository (key
+          OWNER/REPO) may name, beyond what the rules allow. Every other
+          check still applies to those repositories.
         '';
       };
 

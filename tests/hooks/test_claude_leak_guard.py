@@ -31,7 +31,8 @@ with open(POLICY, "w") as handle:
         },
         "exemptRepos": ["alice/alice-workspace"],
         "allowedIdentities": ["Alice Example", "alice@example.org"],
-        "allowedNames": {"Some-Org": ["alice-lib"], "other-org/docs": ["alice-app"]},
+        "allowedNames": {"Some-Org": ["alice-lib"], "other-org/docs": ["alice-app"],
+                         "alice/alice-app": ["alice-desktop-1"]},
     }, handle)
 
 ENV = {
@@ -200,6 +201,17 @@ reset(org)
 commit(app, "Bump alice-lib", {"doc.md": "Uses alice-lib."})
 expect_allow("a repository names its flake.lock dependency and itself (alice-app)", "git push", app)
 reset(app)
+
+commit(app, "Configure alice-desktop-1", {"host.nix": "networking.hostName = \"alice-desktop-1\";"})
+expect_allow("an allowedNames entry lets one repository name a term", "git push", app)
+reset(app)
+
+commit(app, "Configure alice-desktop-1", {"host.nix": "home = \"/home/alice\";"})
+expect_deny("the other terms still apply to that repository", "git push", app, '"/home/alice" (home path)')
+reset(app)
+
+expect_deny("the term stays banned in other repositories of the account",
+            "gh pr create -R alice/alice-lib --title x --body 'on alice-desktop-1'", org, '"alice-desktop-1"')
 
 commit(app, "Borrow from alice-secret-tool")
 expect_deny("a repository names an account repository it does not depend on", "git push", app,

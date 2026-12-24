@@ -11,7 +11,8 @@ The policy (a JSON file the home-manager module renders) holds:
   allowedIdentities names and email addresses allowed in the author and
                     committer of a commit
   allowedNames      OWNER or OWNER/REPO -> repository names of `account`
-                    that the repositories it covers may name
+                    and words of `terms` that the repositories it covers
+                    may name
 
 The rules, for a target repository OWNER/REPO:
 
@@ -23,7 +24,7 @@ The rules, for a target repository OWNER/REPO:
   - any other repository, whether it belongs to an organization, a
     third party or is a fork, names none of the account's repositories;
   - an `allowedNames` entry for the target's owner or for the target
-    adds the names it lists to what the target may name;
+    lets the target name the repository names and terms it lists;
   - the `terms` are banned everywhere but the exempt repositories.
 
 Matching is whole-word and case-insensitive: a term starts after a
@@ -95,7 +96,7 @@ class Policy:
         categories = {}
         for category, words in self.terms.items():
             for word in words:
-                categories[word.lower()] = category
+                categories[word.lower()] = None if word.lower() in allowed else category
         for name in self.repo_names:
             categories.setdefault(
                 name.lower(), None if name.lower() in allowed else "repository name"
