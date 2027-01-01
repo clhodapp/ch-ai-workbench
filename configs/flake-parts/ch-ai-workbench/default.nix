@@ -52,7 +52,7 @@
   caisson.nixpkgs.packages.export.enabled = true;
 
   # The checks of ch-ai-workbench, with the pins of tests/dependencies
-  # that only the checks need (configs/flake/checks). The caisson top
+  # that only the checks need (configs/flake/checks). The top configuration
   # gathers the checks of every configuration declared inside it into
   # its `checks` output, the checks of the packages among them. This
   # selector passes the configuration up to nothing, so a flake that

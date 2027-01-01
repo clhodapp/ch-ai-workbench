@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 #
 # The checks of ch-ai-workbench: a flake-parts configuration declared
-# inside the flake-parts caisson top (configs/flake/ch-ai-workbench),
-# whose dependencies are those of the caisson top with the pins of
-# tests/dependencies beside them. The caisson top gathers the checks
+# inside the flake-parts top configuration (configs/flake/ch-ai-workbench),
+# whose dependencies are those of the top configuration with the pins of
+# tests/dependencies beside them. The top configuration gathers the checks
 # declared here into its `checks` output. A flake that lists
 # ch-ai-workbench as an input reads nothing of this configuration, so
 # it locks none of the pins of tests/dependencies.
@@ -338,7 +338,7 @@
       };
 
       # Home-manager configurations of `tester` that carry the editor,
-      # each declared, as a consumer declares it, in a caisson top
+      # each declared, as a consumer declares it, in a top configuration
       # with the editor inside it as the nemacs configuration `editor`.
       # `configurations` maps the name of each to `modules`, its
       # modules, and `editorModule`, a module of its editor.
@@ -1658,9 +1658,13 @@
               fires bare-top 'The flake-parts top evaluates it.'
               fires bare-top 'Each parentless top is evaluated per system.'
               fires bare-top 'Both tops build.'
-              passes bare-top 'The caisson top imports the machine.'
-              passes bare-top 'A structural caisson top lists no systems.'
-              passes bare-top 'The caisson tops build.'
+              fires bare-top 'The caisson top imports the machine.'
+              fires bare-top 'A structural caisson top lists no systems.'
+              fires bare-top 'The caisson tops build.'
+              passes bare-top 'The top configuration imports the machine.'
+              passes bare-top 'A structural top configuration lists no systems.'
+              passes bare-top 'The top configurations build.'
+              passes bare-top 'The caisson top configuration evaluates it.'
               passes bare-top 'The top-level attribute is packages.'
               passes bare-top 'The import goes at the top of the file.'
               passes bare-top 'The message goes at the top of BUFFER.'
